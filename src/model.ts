@@ -154,3 +154,50 @@ export function warnings(file: ProcessFile): Map<string, string[]> {
   }
   return out
 }
+
+export const STEP_TYPES = ['task', 'decision', 'start', 'end'] as const
+
+function freshId(taken: Set<string>, prefix: string): string {
+  let n = taken.size + 1
+  while (taken.has(`${prefix}${n}`)) n++
+  return `${prefix}${n}`
+}
+
+/** A new step at the end of the given lane (or the first lane). */
+export function addStep(file: ProcessFile, type: string, lane?: string): { file: ProcessFile; id: string } {
+  const id = freshId(new Set(file.nodes.map((n) => n.id)), 'step')
+  const target = lane ?? file.lanes?.[0]?.id
+  const inLane = placements(file)
+  const right = Math.max(0, ...file.nodes.filter((n) => n.lane === target).map((n) => (inLane.get(n.id)?.x ?? 0) + NODE_W + 36 - (target ? LABEL_W : 0)))
+  const step: Step = {
+    id,
+    type,
+    label: type === 'task' ? 'New step' : type[0].toUpperCase() + type.slice(1),
+    lane: target,
+    position: { x: Math.max(PAD, right), y: (LANE_H - NODE_H) / 2 },
+  }
+  return { file: { ...file, nodes: [...file.nodes, step] }, id }
+}
+
+/** Removes a step and every link that touches it. */
+export function deleteStep(file: ProcessFile, id: string): ProcessFile {
+  return {
+    ...file,
+    nodes: file.nodes.filter((n) => n.id !== id),
+    edges: file.edges.filter((e) => e.source !== id && e.target !== id),
+  }
+}
+
+export function addLink(file: ProcessFile, source: string, target: string): ProcessFile {
+  if (source === target || file.edges.some((e) => e.source === source && e.target === target)) return file
+  const id = freshId(new Set(file.edges.map((e) => e.id)), 'link')
+  return { ...file, edges: [...file.edges, { id, source, target }] }
+}
+
+export function deleteLink(file: ProcessFile, id: string): ProcessFile {
+  return { ...file, edges: file.edges.filter((e) => e.id !== id) }
+}
+
+export function setLinkLabel(file: ProcessFile, id: string, label: string): ProcessFile {
+  return { ...file, edges: file.edges.map((e) => (e.id === id ? { ...e, label: label || undefined } : e)) }
+}

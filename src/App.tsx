@@ -2,12 +2,12 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background, Controls, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider,
   useNodesState, useReactFlow,
-  type Edge, type Node, type NodeChange, type NodeProps,
+  type Connection, type Edge, type Node, type NodeChange, type NodeProps,
 } from '@xyflow/react'
 import sample from './sample.raci.json'
 import {
   LABEL_W, LANE_H, LETTERS, NODE_H, NODE_W,
-  bands, changeLane, lettersFor, moveStep, nextLetters, placements, setLetters, updateStep, warnings,
+  STEP_TYPES, addLink, addStep, bands, changeLane, deleteLink, deleteStep, lettersFor, setLinkLabel, moveStep, nextLetters, placements, setLetters, updateStep, warnings,
   type Letter, type ProcessFile, type Step,
 } from './model'
 
@@ -150,9 +150,12 @@ function Editor(props: {
   step: Step
   problems?: string[]
   onChange: (next: ProcessFile) => void
+  onDelete: () => void
   onClose: () => void
 }) {
   const { file, step } = props
+  const label = (id: string) => file.nodes.find((n) => n.id === id)?.label || id
+  const links = file.edges.filter((e) => e.source === step.id || e.target === step.id)
   const change = (f: (s: Step) => Step) => props.onChange(updateStep(file, step.id, f))
   const text = (key: 'description' | 'sla' | 'notes', value: string) => change((s) => ({ ...s, [key]: value || undefined }))
   const toggle = (role: string, l: Letter) => {
@@ -202,6 +205,20 @@ function Editor(props: {
       <label>Notes
         <textarea id="f-notes" rows={2} value={step.notes ?? ''} onChange={(e) => text('notes', e.target.value)} />
       </label>
+      <fieldset>
+        <legend>Links</legend>
+        {links.length === 0 && <p className="hint">No links. Drag from a step's edge handle to another step to add one.</p>}
+        {links.map((e) => (
+          <div className="raci-row" key={e.id}>
+            <span>{e.source === step.id ? `to ${label(e.target)}` : `from ${label(e.source)}`}</span>
+            {e.source === step.id && (
+              <input aria-label={`Label for link to ${label(e.target)}`} placeholder="Label" value={e.label ?? ''} onChange={(ev) => props.onChange(setLinkLabel(file, e.id, ev.target.value))} />
+            )}
+            <button aria-label={`Delete link ${e.source === step.id ? 'to' : 'from'} ${label(e.source === step.id ? e.target : e.source)}`} onClick={() => props.onChange(deleteLink(file, e.id))}>Delete</button>
+          </div>
+        ))}
+      </fieldset>
+      <button className="danger" onClick={props.onDelete}>Delete step</button>
       {step.metadata && (
         <dl>
           {Object.entries(step.metadata).map(([k, v]) => (
@@ -276,6 +293,19 @@ function Studio() {
     for (const c of list) if (c.type === 'select' && c.selected) open(c.id)
   }
 
+  const add = (type: string) => {
+    const made = addStep(file, type, step?.lane)
+    setFile(made.file)
+    setSelected(made.id)
+    setEditing(true)
+  }
+  const remove = (id: string) => {
+    setFile((f) => deleteStep(f, id))
+    setSelected(null)
+    setEditing(false)
+  }
+  const connect = (c: Connection) => setFile((f) => addLink(f, c.source, c.target))
+
   const start = () => {
     if (wide) {
       flow.fitView({ padding: 0.06, maxZoom: 1.1 })
@@ -308,6 +338,10 @@ function Studio() {
             <button aria-pressed={tab === 'matrix'} onClick={() => { setTab('matrix'); setPanel(true); setEditing(false) }}>RACI</button>
             <button aria-pressed={tab === 'json'} onClick={() => { setTab('json'); setPanel(true); setEditing(false) }}>JSON</button>
           </div>
+          <select aria-label="Add a step" value="" onChange={(e) => e.target.value && add(e.target.value)}>
+            <option value="">Add step…</option>
+            {STEP_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
           <button onClick={() => { setFile(SAMPLE); setSelected(null); setEditing(false) }}>Reset</button>
           <button className="wide-only" onClick={() => setPanel(!panel)}>{panel ? 'Hide panel' : 'Show panel'}</button>
         </nav>
@@ -323,10 +357,13 @@ function Studio() {
             onNodeDragStop={(_, n) => setFile((f) => moveStep(f, n.id, n.position))}
             onPaneClick={() => { setSelected(null); setEditing(false) }}
             onInit={start}
-            nodesConnectable={false}
+            nodesConnectable
+            onConnect={connect}
+            onNodesDelete={(list) => { setFile((f) => list.reduce((acc, n) => deleteStep(acc, n.id), f)); setSelected(null); setEditing(false) }}
+            onEdgesDelete={(list) => setFile((f) => list.reduce((acc, e) => deleteLink(acc, e.id), f))}
             selectNodesOnDrag={false}
             nodeDragThreshold={6}
-            deleteKeyCode={null}
+            deleteKeyCode={['Backspace', 'Delete']}
             minZoom={0.3}
             maxZoom={1.6}
           >
@@ -349,7 +386,7 @@ function Studio() {
             />
           ) : <JsonView file={file} />}
         </section>
-        {editing && step && <Editor file={file} step={step} problems={flags.get(step.id)} onChange={setFile} onClose={close} />}
+        {editing && step && <Editor file={file} step={step} problems={flags.get(step.id)} onChange={setFile} onDelete={() => remove(step.id)} onClose={close} />}
       </main>
     </div>
   )

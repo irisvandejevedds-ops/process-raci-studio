@@ -18,6 +18,6 @@ Swimlane diagram (React Flow) beside an editable RACI matrix, driven by one JSON
 
 Node positions are relative to the step's lane.
 
-Not built yet: adding or deleting steps and links, opening or saving files, GitHub,
+Not built yet: opening or saving files, GitHub,
 undo, auto-layout beyond a simple column placement, and reference-integrity checks on load.
 Edits are lost on reload.

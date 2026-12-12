@@ -10,7 +10,8 @@ URL = (ROOT / "dist/index.html").as_uri()
 def check(name, ok): print("PASS" if ok else "FAIL", name)
 
 with sync_playwright() as p:
-    b = p.chromium.launch(channel="chrome", args=["--no-sandbox"])
+    import os
+    b = p.chromium.launch(**({"executable_path": os.environ["CHROME"]} if os.environ.get("CHROME") else {"channel": "chrome"}), args=["--no-sandbox"])
     errors = []
     pg = b.new_page(viewport={"width": 1280, "height": 720})
     pg.on("console", lambda m: m.type in ("error", "warning") and "fonts.g" not in m.text and errors.append(m.text))
@@ -52,6 +53,24 @@ with sync_playwright() as p:
     check("drag moves step to another lane", by(d, "check")["lane"] == "legal")
     check("edited file still matches schema", V(schema).is_valid(d))
     check("outside-lane warning shown", "outside this lane" in row("check").inner_text())
+
+    pg.get_by_role("button", name="Reset").click(); pg.wait_for_timeout(300)
+    pg.locator("select[aria-label='Add a step']").select_option("task"); pg.wait_for_timeout(400)
+    d = data()
+    check("add step creates a task", len(d["nodes"]) == 7 and V(schema).is_valid(d))
+    new = d["nodes"][-1]["id"]
+    node(new).click(); pg.wait_for_timeout(300)
+    pg.get_by_role("button", name="Delete step").click(); pg.wait_for_timeout(300)
+    check("delete step removes it", len(data()["nodes"]) == 6)
+    pg.locator(".react-flow__controls-fitview").click(); pg.wait_for_timeout(500)
+    node("check").click(); pg.wait_for_timeout(300)
+    pg.get_by_role("button", name="Delete link to Review terms").first.click(); pg.wait_for_timeout(300)
+    d = data()
+    check("delete link removes it", len(d["edges"]) == 5 and V(schema).is_valid(d))
+    pg.locator(".react-flow__controls-fitview").click(); pg.wait_for_timeout(500)
+    node("check").click(); pg.wait_for_timeout(300); pg.get_by_role("button", name="Delete step").click(); pg.wait_for_timeout(300)
+    d = data()
+    check("delete step drops its links", len(d["nodes"]) == 5 and all("check" not in (e["source"], e["target"]) for e in d["edges"]))
 
     phone = b.new_context(viewport={"width": 390, "height": 700}, has_touch=True, is_mobile=True, device_scale_factor=2).new_page()
     phone.on("pageerror", lambda e: errors.append(str(e)))

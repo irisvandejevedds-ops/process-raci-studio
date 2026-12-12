@@ -117,3 +117,7 @@ dt { color: var(--muted); } dd { margin: 0; }
   .editor { left: auto; right: 452px; top: 12px; bottom: auto; width: 310px; height: auto; max-height: calc(100% - 24px); border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 8px; box-shadow: 0 8px 28px rgb(0 0 0 / 0.18); }
   .no-panel .editor { right: 12px; }
 }
+
+.raci-row:has(input) { grid-template-columns: 1fr 1fr auto; }
+.raci-row input { min-width: 0; }
+button.danger { margin-top: 8px; color: #b3261e; border-color: #b3261e; }
