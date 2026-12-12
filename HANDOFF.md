@@ -42,6 +42,17 @@ reference-integrity checks (duplicate or missing IDs). Edits are lost on reload.
 2. Open a .raci.json file, with reference-integrity checks.
 3. Storage adapters: local folder, then GitHub.
 
+## Long-term goals (from the user, 2026-12-12)
+- Export project boards so a process can be dropped into monday or a similar task manager.
+  Idea: each step becomes an item, the Responsible role becomes the owner, the lane becomes
+  the group, SLA becomes the due offset, links become dependencies. Start with CSV (monday
+  imports it), then each tool's API. Keep it as an export codec, not a core model change.
+- Formal DMAIC tracking and mapping (Define, Measure, Analyze, Improve, Control). The user
+  is a beginner and unsure what it should look like, so start small: a project record
+  holding the five phase stages, each with its tasks, artifacts and a status, where the
+  process map is the Define/Analyze artifact and the RACI is the Control-phase owner list.
+  Needs a short conversation with the user before any design.
+
 ## Research notes (checked 2026-12-12)
 - Firefox and Safari do not support the File System Access API.
   https://web-platform-dx.github.io/web-features-explorer/features/file-system-access
