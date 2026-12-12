@@ -121,3 +121,4 @@ dt { color: var(--muted); } dd { margin: 0; }
 .raci-row:has(input) { grid-template-columns: 1fr 1fr auto; }
 .raci-row input { min-width: 0; }
 button.danger { margin-top: 8px; color: #b3261e; border-color: #b3261e; }
+.notice { margin: 0; padding: 6px 12px; }

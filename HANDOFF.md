@@ -51,7 +51,8 @@ reference-integrity checks (duplicate or missing IDs). Edits are lost on reload.
   is a beginner and unsure what it should look like, so start small: a project record
   holding the five phase stages, each with its tasks, artifacts and a status, where the
   process map is the Define/Analyze artifact and the RACI is the Control-phase owner list.
-  Needs a short conversation with the user before any design.
+  The user wants a real tracker, not just a checklist, but has put this on hold until they
+  have learned DMAIC. Do not design it yet.
 
 ## Research notes (checked 2026-12-12)
 - Firefox and Safari do not support the File System Access API.

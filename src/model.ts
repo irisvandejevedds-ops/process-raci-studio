@@ -201,3 +201,52 @@ export function deleteLink(file: ProcessFile, id: string): ProcessFile {
 export function setLinkLabel(file: ProcessFile, id: string, label: string): ProcessFile {
   return { ...file, edges: file.edges.map((e) => (e.id === id ? { ...e, label: label || undefined } : e)) }
 }
+
+/** Structural problems in a process file that the canvas cannot cope with. Empty means loadable. */
+export function integrity(file: ProcessFile): string[] {
+  const out: string[] = []
+  const dupes = (items: { id: string }[], what: string) => {
+    const seen = new Set<string>()
+    for (const i of items) {
+      if (seen.has(i.id)) out.push(`Duplicate ${what} id "${i.id}"`)
+      seen.add(i.id)
+    }
+  }
+  dupes(file.roles, 'role')
+  dupes(file.lanes ?? [], 'lane')
+  dupes(file.nodes, 'step')
+  dupes(file.edges, 'link')
+  const roles = new Set(file.roles.map((r) => r.id))
+  const steps = new Set(file.nodes.map((n) => n.id))
+  const lanes = new Set((file.lanes ?? []).map((l) => l.id))
+  for (const e of file.edges) {
+    if (!steps.has(e.source)) out.push(`Link "${e.id}" starts at missing step "${e.source}"`)
+    if (!steps.has(e.target)) out.push(`Link "${e.id}" ends at missing step "${e.target}"`)
+  }
+  for (const n of file.nodes) {
+    if (n.lane && !lanes.has(n.lane)) out.push(`Step "${n.id}" is in missing lane "${n.lane}"`)
+    for (const l of LETTERS) {
+      for (const r of n.raci?.[l] ?? []) if (!roles.has(r)) out.push(`Step "${n.id}" ${l} uses missing role "${r}"`)
+    }
+  }
+  for (const l of file.lanes ?? []) {
+    for (const r of l.roles ?? []) if (!roles.has(r)) out.push(`Lane "${l.id}" lists missing role "${r}"`)
+  }
+  return out
+}
+
+/** Parses a .raci.json text. Throws an Error with a readable message. */
+export function parseProcess(text: string): ProcessFile {
+  let data: unknown
+  try { data = JSON.parse(text) } catch { throw new Error('Not valid JSON') }
+  const f = data as Partial<ProcessFile> | null
+  if (!f || typeof f !== 'object') throw new Error('Not a process file')
+  if (f.schemaVersion !== 1) throw new Error('Unsupported or missing schemaVersion (expected 1)')
+  if (typeof f.id !== 'string' || !Array.isArray(f.roles) || !Array.isArray(f.nodes) || !Array.isArray(f.edges)) {
+    throw new Error('Needs id, roles, nodes and edges')
+  }
+  const file = f as ProcessFile
+  const problems = integrity(file)
+  if (problems.length) throw new Error(problems.slice(0, 5).join('. ') + (problems.length > 5 ? ` (and ${problems.length - 5} more)` : ''))
+  return file
+}

@@ -72,6 +72,20 @@ with sync_playwright() as p:
     d = data()
     check("delete step drops its links", len(d["nodes"]) == 5 and all("check" not in (e["source"], e["target"]) for e in d["edges"]))
 
+    pg.get_by_role("button", name="Reset").click(); pg.wait_for_timeout(300)
+    with pg.expect_download() as dl: pg.get_by_role("button", name="Save").click()
+    saved = Path(dl.value.path()).read_text()
+    check("save downloads valid file", V(schema).is_valid(json.loads(saved)))
+    mod = json.loads(saved); mod["name"] = "Reopened"; mod["nodes"] = mod["nodes"][:-1]; mod["edges"] = [e for e in mod["edges"] if e["target"] != "done"]
+    pg.set_input_files("input[type=file]", files=[{"name": "x.raci.json", "mimeType": "application/json", "buffer": json.dumps(mod).encode()}]); pg.wait_for_timeout(500)
+    check("open loads a file", pg.locator(".step").count() == 5 and "Reopened" in pg.locator("h1").inner_text())
+    bad = json.loads(saved); bad["edges"][0]["target"] = "ghost"
+    pg.set_input_files("input[type=file]", files=[{"name": "bad.raci.json", "mimeType": "application/json", "buffer": json.dumps(bad).encode()}]); pg.wait_for_timeout(300)
+    check("open rejects missing step reference", "ghost" in pg.get_by_role("alert").inner_text() and pg.locator(".step").count() == 5)
+    pg.set_input_files("input[type=file]", files=[{"name": "junk.json", "mimeType": "application/json", "buffer": b"nope"}]); pg.wait_for_timeout(300)
+    check("open rejects non-JSON", "Not valid JSON" in pg.get_by_role("alert").inner_text())
+    pg.get_by_role("button", name="Reset").click(); pg.wait_for_timeout(300)
+
     phone = b.new_context(viewport={"width": 390, "height": 700}, has_touch=True, is_mobile=True, device_scale_factor=2).new_page()
     phone.on("pageerror", lambda e: errors.append(str(e)))
     phone.goto(URL); phone.wait_for_timeout(900)

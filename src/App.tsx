@@ -7,7 +7,7 @@ import {
 import sample from './sample.raci.json'
 import {
   LABEL_W, LANE_H, LETTERS, NODE_H, NODE_W,
-  STEP_TYPES, addLink, addStep, bands, changeLane, deleteLink, deleteStep, lettersFor, setLinkLabel, moveStep, nextLetters, placements, setLetters, updateStep, warnings,
+  STEP_TYPES, addLink, addStep, bands, changeLane, parseProcess, deleteLink, deleteStep, lettersFor, setLinkLabel, moveStep, nextLetters, placements, setLetters, updateStep, warnings,
   type Letter, type ProcessFile, type Step,
 } from './model'
 
@@ -252,6 +252,9 @@ function JsonView({ file }: { file: ProcessFile }) {
 
 function Studio() {
   const [file, setFile] = useState(SAMPLE)
+  const [source, setSource] = useState('Sample process')
+  const [notice, setNotice] = useState('')
+  const picker = useRef<HTMLInputElement>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [tab, setTab] = useState<'matrix' | 'json'>('matrix')
@@ -304,6 +307,30 @@ function Studio() {
     setSelected(null)
     setEditing(false)
   }
+  const load = (next: ProcessFile, name: string) => {
+    setFile(next)
+    setSource(name)
+    setSelected(null)
+    setEditing(false)
+    setNotice('')
+    setTimeout(() => flow.fitView({ padding: 0.06, maxZoom: 1.1 }), 50)
+  }
+  const openFile = async (f: File | undefined) => {
+    if (!f) return
+    try {
+      load(parseProcess(await f.text()), f.name)
+    } catch (e) {
+      setNotice(`Could not open ${f.name}: ${(e as Error).message}`)
+    }
+  }
+  const save = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2) + '\n'], { type: 'application/json' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = source.endsWith('.json') ? source : `${file.id}.raci.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
   const connect = (c: Connection) => setFile((f) => addLink(f, c.source, c.target))
 
   const start = () => {
@@ -329,7 +356,7 @@ function Studio() {
         <div className="title">
           <h1>{file.name ?? file.id}</h1>
           <p>
-            Sample process ·{' '}
+            {source} ·{' '}
             {flags.size ? <b className="problem">{flags.size} {flags.size === 1 ? 'step' : 'steps'} to check</b> : 'no RACI issues'}
           </p>
         </div>
@@ -342,10 +369,14 @@ function Studio() {
             <option value="">Add step…</option>
             {STEP_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
-          <button onClick={() => { setFile(SAMPLE); setSelected(null); setEditing(false) }}>Reset</button>
+          <button onClick={() => picker.current?.click()}>Open</button>
+          <button onClick={save}>Save</button>
+          <input ref={picker} type="file" accept=".json,application/json" hidden aria-label="Open process file" onChange={(e) => { openFile(e.target.files?.[0]); e.target.value = '' }} />
+          <button onClick={() => load(SAMPLE, 'Sample process')}>Reset</button>
           <button className="wide-only" onClick={() => setPanel(!panel)}>{panel ? 'Hide panel' : 'Show panel'}</button>
         </nav>
       </header>
+      {notice && <p className="problem notice" role="alert">{notice} <button onClick={() => setNotice('')}>Dismiss</button></p>}
       <main>
         <div className="canvas" ref={canvas}>
           <ReactFlow
