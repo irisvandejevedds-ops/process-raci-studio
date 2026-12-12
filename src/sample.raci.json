@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "id": "invoice-approval",
+  "name": "Invoice approval",
+  "roles": [
+    {
+      "id": "clerk",
+      "name": "AP Clerk",
+      "department": "Finance"
+    },
+    {
+      "id": "mgr",
+      "name": "Manager",
+      "department": "Finance"
+    },
+    {
+      "id": "counsel",
+      "name": "Counsel",
+      "department": "Legal"
+    }
+  ],
+  "lanes": [
+    {
+      "id": "fin",
+      "name": "Finance",
+      "roles": [
+        "clerk",
+        "mgr"
+      ]
+    },
+    {
+      "id": "legal",
+      "name": "Counsel",
+      "roles": [
+        "counsel"
+      ]
+    },
+    {
+      "id": "erp",
+      "name": "ERP system",
+      "roles": []
+    }
+  ],
+  "nodes": [
+    {
+      "id": "received",
+      "type": "start",
+      "label": "Invoice received",
+      "lane": "fin",
+      "position": {
+        "x": 20,
+        "y": 41
+      }
+    },
+    {
+      "id": "check",
+      "type": "task",
+      "label": "Check invoice",
+      "lane": "fin",
+      "position": {
+        "x": 192,
+        "y": 41
+      },
+      "raci": {
+        "R": [
+          "clerk"
+        ],
+        "A": [
+          "mgr"
+        ]
+      }
+    },
+    {
+      "id": "terms",
+      "type": "task",
+      "label": "Review terms",
+      "lane": "legal",
+      "raci": {
+        "R": [
+          "counsel"
+        ],
+        "A": [
+          "mgr"
+        ],
+        "C": [
+          "clerk"
+        ]
+      },
+      "position": {
+        "x": 364,
+        "y": 41
+      }
+    },
+    {
+      "id": "approved",
+      "type": "decision",
+      "label": "Approved?",
+      "lane": "fin",
+      "position": {
+        "x": 536,
+        "y": 41
+      }
+    },
+    {
+      "id": "post",
+      "type": "task",
+      "label": "Post payment",
+      "lane": "erp",
+      "sla": "2 business days",
+      "raci": {
+        "R": [
+          "clerk"
+        ],
+        "A": [
+          "clerk"
+        ],
+        "I": [
+          "mgr"
+        ]
+      },
+      "metadata": {
+        "system": "ERP"
+      },
+      "position": {
+        "x": 708,
+        "y": 41
+      }
+    },
+    {
+      "id": "done",
+      "type": "end",
+      "label": "Done",
+      "lane": "erp",
+      "position": {
+        "x": 880,
+        "y": 41
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "received",
+      "target": "check"
+    },
+    {
+      "id": "e2",
+      "source": "check",
+      "target": "terms"
+    },
+    {
+      "id": "e3",
+      "source": "terms",
+      "target": "approved"
+    },
+    {
+      "id": "e4",
+      "source": "approved",
+      "target": "post",
+      "label": "Yes"
+    },
+    {
+      "id": "e5",
+      "source": "approved",
+      "target": "check",
+      "label": "No"
+    },
+    {
+      "id": "e6",
+      "source": "post",
+      "target": "done"
+    }
+  ]
+}

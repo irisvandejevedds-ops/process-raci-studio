@@ -1,0 +1,156 @@
+// The process file (see process-raci.schema.json) and the adapter that places it on the canvas.
+
+export const LETTERS = ['A', 'R', 'C', 'I'] as const
+export type Letter = (typeof LETTERS)[number]
+export type Raci = Partial<Record<Letter, string[]>>
+
+export interface Role { id: string; name: string; department?: string; metadata?: Record<string, unknown> }
+export interface Lane { id: string; name: string; roles?: string[]; metadata?: Record<string, unknown> }
+export interface Point { x: number; y: number }
+export interface Step {
+  id: string
+  type: string
+  label: string
+  lane?: string
+  position?: Point
+  description?: string
+  sla?: string
+  notes?: string
+  raci?: Raci
+  metadata?: Record<string, unknown>
+}
+export interface Link { id: string; source: string; target: string; label?: string; condition?: string }
+export interface ProcessFile {
+  schemaVersion: 1
+  id: string
+  name?: string
+  roles: Role[]
+  lanes?: Lane[]
+  nodes: Step[]
+  edges: Link[]
+  metadata?: Record<string, unknown>
+}
+
+export const LABEL_W = 40
+export const LANE_H = 140
+export const NODE_W = 136
+export const NODE_H = 58
+const COL_W = 172
+const PAD = 20
+
+export interface Band { id?: string; name: string; y: number }
+
+/** One horizontal band per lane, plus one for steps that have no lane. */
+export function bands(file: ProcessFile): Band[] {
+  const lanes = file.lanes ?? []
+  const out: Band[] = lanes.map((l, i) => ({ id: l.id, name: l.name, y: i * LANE_H }))
+  if (lanes.length && file.nodes.some((n) => !lanes.some((l) => l.id === n.lane))) {
+    out.push({ name: 'No lane', y: out.length * LANE_H })
+  }
+  return out
+}
+
+/** Column of each step: longest path from a start, ignoring edges that close a loop. */
+function columns(file: ProcessFile): Map<string, number> {
+  const next = new Map<string, string[]>(file.nodes.map((n) => [n.id, []]))
+  for (const e of file.edges) next.get(e.source)?.push(e.target)
+  const state = new Map<string, 'open' | 'done'>()
+  const loops = new Set<string>()
+  const order: string[] = []
+  const visit = (id: string) => {
+    state.set(id, 'open')
+    for (const t of next.get(id) ?? []) {
+      if (state.get(t) === 'open') loops.add(`${id}>${t}`)
+      else if (!state.has(t) && next.has(t)) visit(t)
+    }
+    state.set(id, 'done')
+    order.unshift(id)
+  }
+  for (const n of file.nodes) if (!state.has(n.id)) visit(n.id)
+  const col = new Map(file.nodes.map((n) => [n.id, 0]))
+  for (const id of order) {
+    for (const t of next.get(id) ?? []) {
+      if (!loops.has(`${id}>${t}`) && col.has(t)) col.set(t, Math.max(col.get(t)!, col.get(id)! + 1))
+    }
+  }
+  return col
+}
+
+/** Canvas coordinates of every step. File positions are relative to the step's lane. */
+export function placements(file: ProcessFile): Map<string, Point> {
+  const all = bands(file)
+  const col = columns(file)
+  return new Map(
+    file.nodes.map((n) => {
+      const band = all.find((b) => b.id === n.lane) ?? all[all.length - 1]
+      const rel = n.position ?? { x: PAD + col.get(n.id)! * COL_W, y: (LANE_H - NODE_H) / 2 }
+      return [n.id, { x: (band ? LABEL_W : 0) + rel.x, y: (band?.y ?? 0) + rel.y }]
+    }),
+  )
+}
+
+export function updateStep(file: ProcessFile, id: string, change: (s: Step) => Step): ProcessFile {
+  return { ...file, nodes: file.nodes.map((n) => (n.id === id ? change(n) : n)) }
+}
+
+/** A drag on the canvas, written back as lane plus lane-relative position. */
+export function moveStep(file: ProcessFile, id: string, at: Point): ProcessFile {
+  const all = bands(file)
+  if (!all.length) {
+    return updateStep(file, id, (s) => ({ ...s, position: { x: Math.round(at.x), y: Math.round(at.y) } }))
+  }
+  const index = Math.min(all.length - 1, Math.max(0, Math.floor((at.y + NODE_H / 2) / LANE_H)))
+  const band = all[index]
+  const position = {
+    x: Math.max(4, Math.round(at.x - LABEL_W)),
+    y: Math.min(LANE_H - NODE_H - 4, Math.max(4, Math.round(at.y - band.y))),
+  }
+  return updateStep(file, id, (s) => ({ ...s, lane: band.id, position }))
+}
+
+export function changeLane(file: ProcessFile, id: string, lane: string | undefined): ProcessFile {
+  const at = placements(file).get(id)!
+  const position = { x: Math.max(4, at.x - LABEL_W), y: (LANE_H - NODE_H) / 2 }
+  return updateStep(file, id, (s) => ({ ...s, lane, position }))
+}
+
+export function lettersFor(step: Step, role: string): Letter[] {
+  return LETTERS.filter((l) => step.raci?.[l]?.includes(role))
+}
+
+export function setLetters(step: Step, role: string, letters: Letter[]): Step {
+  const raci: Raci = {}
+  for (const l of LETTERS) {
+    const current = step.raci?.[l] ?? []
+    const has = current.includes(role)
+    const want = letters.includes(l)
+    const list = want && !has ? [...current, role] : !want && has ? current.filter((r) => r !== role) : current
+    if (list.length) raci[l] = list
+  }
+  return { ...step, raci: Object.keys(raci).length ? raci : undefined }
+}
+
+const CYCLE: Letter[][] = [[], ['R'], ['A'], ['A', 'R'], ['C'], ['I']]
+
+/** The value a matrix cell takes when tapped. */
+export function nextLetters(current: Letter[]): Letter[] {
+  const at = CYCLE.findIndex((c) => c.join() === current.join())
+  return at < 0 ? [] : CYCLE[(at + 1) % CYCLE.length]
+}
+
+export function warnings(file: ProcessFile): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const s of file.nodes) {
+    if (s.type !== 'task') continue
+    const list: string[] = []
+    const a = s.raci?.A?.length ?? 0
+    const r = s.raci?.R ?? []
+    if (a === 0) list.push('No Accountable')
+    if (a > 1) list.push('More than one Accountable')
+    if (r.length === 0) list.push('No Responsible')
+    const lane = file.lanes?.find((l) => l.id === s.lane)
+    if (lane?.roles?.length && r.some((id) => !lane.roles!.includes(id))) list.push('Responsible role is outside this lane')
+    if (list.length) out.set(s.id, list)
+  }
+  return out
+}
