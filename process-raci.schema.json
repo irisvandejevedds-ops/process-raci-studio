@@ -26,6 +26,10 @@
     "name": {
       "type": "string"
     },
+    "description": {
+      "type": "string",
+      "description": "A sentence or two about what the process is for."
+    },
     "roles": {
       "type": "array",
       "items": {
