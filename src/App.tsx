@@ -391,11 +391,11 @@ function Shell() {
   const open = s.open
   const commands: Command[] = [
     { id: 'new', label: 'New process…', icon: 'plus', words: 'create blank template', run: () => setDialog({ kind: 'new' }) },
-    { id: 'import', label: 'Import…', icon: 'upload', words: 'open paste csv markdown mermaid json excel', run: () => setDialog({ kind: 'import' }) },
+    { id: 'import', label: 'Import…', icon: 'upload', words: 'open paste csv markdown mermaid json excel visio vsdx drawing', run: () => setDialog({ kind: 'import' }) },
     { id: 'sample', label: 'Open the sample process', icon: 'sparkles', words: 'example demo invoice', run: () => void openSample() },
     { id: 'save', label: 'Save', hint: 'Ctrl S', icon: 'save', disabled: !open, words: 'commit', run: () => void s.save() },
     { id: 'saveas', label: 'Save as…', hint: 'Ctrl Shift S', icon: 'save', disabled: !open, words: 'rename copy', run: () => void s.saveAs() },
-    { id: 'export', label: 'Export…', icon: 'download', disabled: !open, words: 'svg png picture mermaid markdown csv excel monday board download', run: () => setDialog({ kind: 'export' }) },
+    { id: 'export', label: 'Export…', icon: 'download', disabled: !open, words: 'svg png picture mermaid markdown csv excel monday board download visio vsdx drawing', run: () => setDialog({ kind: 'export' }) },
     { id: 'copy', label: 'Copy the selected steps', hint: 'Ctrl C', icon: 'copy', disabled: !open || !picked().length, words: 'clipboard duplicate', run: () => void copyNow(picked()) },
     { id: 'cut', label: 'Cut the selected steps', hint: 'Ctrl X', disabled: !open || !picked().length, words: 'clipboard move', run: () => cutNow(picked()) },
     { id: 'paste', label: clip ? `Paste ${plural(clip.nodes.length, 'step')}` : 'Paste steps', hint: 'Ctrl V', icon: 'copy', disabled: !open || !clip, words: 'clipboard', run: () => pasteNow() },
@@ -708,7 +708,7 @@ function Shell() {
               <span className="show-narrow-inline">{problemCount || ''}</span>
             </button>
             <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'setup' })} title="Roles and lanes"><Icon name="users" size={16} /><span className="lbl">Roles and lanes</span></button>
-            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'import' })} title="Import a table, a Mermaid diagram or a process file"><Icon name="upload" size={16} /><span className="lbl">Import</span></button>
+            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'import' })} title="Import a table, a Mermaid diagram, a Visio drawing or a process file"><Icon name="upload" size={16} /><span className="lbl">Import</span></button>
             <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'export' })} title="Export a picture, a table, a board file or the process"><Icon name="download" size={16} /><span className="lbl">Export</span></button>
             <button className="btn primary" disabled={s.readOnly || (!s.dirty && !s.isNew)} onClick={() => void s.save()} title="Save (Ctrl+S)"><Icon name="save" size={16} /><span>{s.adapter?.autosave ? 'Save' : 'Commit'}</span></button>
           </>
@@ -805,7 +805,7 @@ function Shell() {
           <div>
             <Icon name="upload" size={28} />
             <b>Drop a file to import it</b>
-            <span>A process (.raci.json), a RACI table (.csv), a Mermaid diagram (.mmd) or a Markdown note (.md)</span>
+            <span>A process (.raci.json), a RACI table (.csv), a Mermaid diagram (.mmd), a Markdown note (.md) or a Visio drawing (.vsdx)</span>
           </div>
         </div>
       )}

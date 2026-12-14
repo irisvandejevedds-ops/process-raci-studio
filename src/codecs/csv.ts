@@ -1,6 +1,6 @@
 // RACI tables as CSV: what Excel, Sheets and most task tools read and write.
 import { ID_PATTERN, addRole, slug, tidy, uniqueId, flowOrder } from '../model'
-import { LETTERS, hasRaci, type Letter, type Lane, type ProcessFile, type Role, type Step } from '../types'
+import { LETTERS, hasRaci, type Letter, type Lane, type Link, type ProcessFile, type Role, type Step } from '../types'
 
 export interface ExportResult { text: string; warnings: string[] }
 export interface ImportResult { file: ProcessFile; warnings: string[] }
@@ -110,13 +110,15 @@ export function toRaciCsv(file: ProcessFile, opts: RaciCsvOptions = {}): ExportR
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '')
 const KNOWN = {
-  id: ['stepid', 'id', 'nodeid', 'taskid', 'ref', 'reference', 'stepno', 'stepnumber', 'number', 'no'],
-  label: ['step', 'stepname', 'task', 'taskname', 'activity', 'activityname', 'name', 'processstep', 'title', 'action'],
-  type: ['type', 'steptype', 'kind'],
-  lane: ['lane', 'swimlane', 'lanename'],
-  description: ['description', 'details', 'detail', 'desc'],
+  id: ['stepid', 'id', 'nodeid', 'taskid', 'ref', 'reference', 'stepno', 'stepnumber', 'number', 'no', 'processstepid'],
+  label: ['step', 'stepname', 'task', 'taskname', 'activity', 'activityname', 'name', 'processstep', 'title', 'action', 'processstepdescription'],
+  type: ['type', 'steptype', 'kind', 'shapetype'],
+  lane: ['lane', 'swimlane', 'lanename', 'function', 'functionname'],
+  description: ['description', 'details', 'detail', 'desc', 'alttext'],
   sla: ['sla', 'duration', 'timeframe', 'targettime', 'turnaround'],
   notes: ['notes', 'note', 'comments', 'comment', 'remarks'],
+  next: ['nextstepid', 'nextstepids', 'nextstep', 'nextsteps', 'next', 'successor', 'successors', 'goesto'],
+  connector: ['connectorlabel', 'connectorlabels', 'linklabel', 'linklabels', 'connectortext', 'branchlabel'],
 } as const
 type Known = keyof typeof KNOWN
 
@@ -129,6 +131,9 @@ export interface TableRow {
   description?: string
   sla?: string
   notes?: string
+  /** the ids of the steps that come next, and what to call the links to them (Visio's Next Step ID and Connector Label) */
+  next?: string
+  connector?: string
   /** letters by role column index (into RaciTable.roleCols) */
   letters: Letter[][]
   extra: Record<string, string>
@@ -257,6 +262,8 @@ export function readTable(grid: string[][]): RaciTable {
       description: at('description') || undefined,
       sla: at('sla') || undefined,
       notes: at('notes') || undefined,
+      next: at('next') || undefined,
+      connector: at('connector') || undefined,
       letters,
       extra,
     })
@@ -277,6 +284,7 @@ export function readTable(grid: string[][]): RaciTable {
 
 const typeFrom = (v: string | undefined): string => {
   const t = (v ?? '').trim().toLowerCase()
+  if (/^(start\s*[/-]\s*end|terminator|terminal)/.test(t)) return 'terminator'
   if (/^(start|begin|trigger)/.test(t)) return 'start'
   if (/^(end|finish|stop)/.test(t)) return 'end'
   if (/^(decision|gateway|choice|if|check\?)/.test(t)) return 'decision'
@@ -308,8 +316,35 @@ export function processFromTable(t: RaciTable, name: string): ImportResult {
       ...(Object.keys(r.extra).length ? { metadata: { ...r.extra } } : {}),
     })
   }
-  const edges = nodes.slice(1).flatMap((n, i) => (nodes[i].type === 'end' || n.type === 'start' ? [] : [{ id: `e${i + 1}`, source: nodes[i].id, target: n.id }]))
-  if (nodes.length > 1) warnings.unshift('Steps were linked in row order. Draw branches and loops on the diagram.')
+  let edges: Link[] = []
+  if (t.has.next) {
+    // a column of next-step ids (Visio's flowchart table): "3" or "4, 5", with the labels of those links in the same order
+    const byId = new Map<string, string>()
+    t.rows.forEach((r, i) => r.id && byId.set(r.id.toLowerCase(), nodes[i].id))
+    const list = (v?: string) => (v ?? '').split(/\s*[,;]\s*/).map((x) => x.trim()).filter(Boolean)
+    t.rows.forEach((r, i) => {
+      const next = list(r.next)
+      const labels = next.length === 1 ? [(r.connector ?? '').trim()] : list(r.connector)
+      next.forEach((raw, k) => {
+        const to = byId.get(raw.toLowerCase())
+        if (!to) return void warnings.push(`Row ${r.line}: the next step “${raw}” is not in the table.`)
+        if (to === nodes[i].id) return
+        edges.push({ id: `e${edges.length + 1}`, source: nodes[i].id, target: to, ...(labels[k] ? { label: labels[k] } : {}) })
+      })
+    })
+    if (edges.length) warnings.unshift('Steps were linked by the next-step column.')
+  }
+  if (!edges.length) {
+    edges = nodes.slice(1).flatMap((n, i) => (nodes[i].type === 'end' || n.type === 'start' ? [] : [{ id: `e${i + 1}`, source: nodes[i].id, target: n.id }]))
+    if (nodes.length > 1) warnings.unshift('Steps were linked in row order. Draw branches and loops on the diagram.')
+  }
+  // a start/end shape is a start when nothing leads to it and an end when it leads nowhere
+  for (const n of nodes) {
+    if (n.type !== 'terminator') continue
+    const into = edges.some((e) => e.target === n.id)
+    const out = edges.some((e) => e.source === n.id)
+    n.type = out && !into ? 'start' : into && !out ? 'end' : 'task'
+  }
   const file: ProcessFile = { schemaVersion: 1, id: slug(name, 'process'), name, roles, ...(lanes.length ? { lanes } : {}), nodes, edges }
   return { file: tidy(file), warnings }
 }

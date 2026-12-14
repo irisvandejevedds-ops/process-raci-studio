@@ -2371,6 +2371,194 @@ def drop(app):
     check("no console errors", not app.errors, app.errors)
 
 
+# ---------------------------------------------------------------- Visio
+
+VISIO_NS = 'xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+VISIO_RELS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"'
+VISIO_TABLE = (
+    "Process Step ID,Process Step Description,Next Step ID,Connector Label,Shape Type,Function,Phase\n"
+    "1,Order placed,2,,Start/End,Customer,Intake\n"
+    "2,Check stock,3,,Process,Sales,Intake\n"
+    '3,In stock?,"4,5","Yes,No",Decision,Sales,Fulfil\n'
+    "4,Pack it,6,,Process,Warehouse,Fulfil\n"
+    "5,Back-order,2,,Process,Warehouse,Fulfil\n"
+    "6,Done,,,Start/End,Warehouse,Close\n"
+)
+
+
+def visio_fixture():
+    """A cross-functional flowchart written the way Visio writes one: masters, a swimlane group, Shape Data and glued connectors."""
+    import io, zipfile
+    cell = lambda **kw: "".join(f'<Cell N="{k}" V="{v}"/>' for k, v in kw.items())
+    ident = lambda s: re.sub(r"\W", "", s)
+    box = lambda id, master, x, y, text, extra="", w=1.4, h=0.6: f'<Shape ID="{id}" Type="Shape" Master="{master}">{cell(PinX=x, PinY=y, Width=w, Height=h)}{extra}<Text>{text}</Text></Shape>'
+    data = lambda rows: '<Section N="Property">' + "".join(f'<Row N="{ident(l)}"><Cell N="Value" V="{v}"/><Cell N="Label" V="{l}"/></Row>' for l, v in rows) + "</Section>"
+    line = lambda id, text="": f'<Shape ID="{id}" Type="Shape" Master="3">{cell(PinX=5, PinY=5, Width=1, Height=0, BeginX=4, BeginY=5, EndX=6, EndY=5)}' + (f"<Text>{text}</Text>" if text else "") + "</Shape>"
+    glue = lambda id, a, b: f'<Connect FromSheet="{id}" FromCell="BeginX" FromPart="9" ToSheet="{a}" ToCell="PinX" ToPart="3"/><Connect FromSheet="{id}" FromCell="EndX" FromPart="12" ToSheet="{b}" ToCell="PinX" ToPart="3"/>'
+    masters = f"<Masters {VISIO_NS}>" + "".join(f'<Master ID="{i + 1}" NameU="{n}"/>' for i, n in enumerate(["Process", "Decision", "Dynamic connector", "Swimlane", "Start/End", "Separator", "Cross-functional Flowchart"])) + "</Masters>"
+    container = f'<Shape ID="1" Type="Group" Master="7">{cell(PinX=5, PinY=3, Width=10, Height=6)}<Shapes>{box(2, 4, 5, 4.5, "Sales", "", 10, 3)}{box(3, 4, 5, 1.5, "Warehouse", "", 10, 3)}{box(4, 6, 5, 3, "", "", 10, 0.1)}</Shapes></Shape>'
+    page = (
+        f"<PageContents {VISIO_NS}><Shapes>{container}"
+        + box(10, 5, 1.5, 4.5, "Order received")
+        + box(11, 1, 4, 4.5, "Check stock", data([("Owner", "Sales Rep"), ("Accountable", "Sales Manager"), ("Duration", "1 day")]))
+        + box(12, 2, 6.5, 4.5, "In stock?")
+        + box(13, 1, 6.5, 1.5, "Pick and pack", data([("Responsible", "Picker"), ("Informed", "Customer")]))
+        + box(14, 5, 9, 1.5, "Shipped")
+        + line(20) + line(21) + line(22, "Yes") + line(23)
+        + "</Shapes><Connects>" + glue(20, 10, 11) + glue(21, 11, 12) + glue(22, 12, 13) + glue(23, 13, 14) + "</Connects></PageContents>"
+    )
+    parts = {
+        "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+        "visio/document.xml": f"<VisioDocument {VISIO_NS}/>",
+        "visio/_rels/document.xml.rels": f'<Relationships {VISIO_RELS}><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>',
+        "visio/pages/pages.xml": f'<Pages {VISIO_NS}><Page ID="0" Name="Flow" NameU="Flow"><Rel r:id="rId1"/></Page></Pages>',
+        "visio/pages/_rels/pages.xml.rels": f'<Relationships {VISIO_RELS}><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>',
+        "visio/pages/page1.xml": page,
+        "visio/masters/masters.xml": masters,
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in parts.items():
+            z.writestr(name, text)
+    return buf.getvalue()
+
+
+@section
+def visio(app):
+    """Export a Visio drawing and read it back; import a Visio-made flowchart and a Visio table; refuse the old binary format and broken files."""
+    import tempfile, zipfile
+    from xml.etree import ElementTree
+    app.open()
+    imp = lambda: (app.pg.locator("header .btn", has_text="Import").click(), app.pg.wait_for_timeout(250))
+    exp = lambda: (app.pg.locator("header .btn", has_text="Export").click(), app.pg.wait_for_timeout(250))
+    fmt = lambda name: (app.pg.locator("label.format").filter(has=app.pg.locator("b", has_text=re.compile(f"^{re.escape(name)}$"))).locator("input").check(), app.pg.wait_for_timeout(200))
+    picker = lambda: app.pg.locator('input[type="file"][aria-label="Choose a file to import"]')
+    box = lambda: app.pg.locator("#f-import-text")
+    go = lambda: app.pg.get_by_role("button", name=re.compile("^(Import as a new process|Update the open process)"))
+    workdir = Path(tempfile.mkdtemp(prefix="raci-visio-"))
+
+    # ---- export
+    d = app.doc()  # before the dialog covers the page
+    exp()
+    check("Visio drawing is one of the export formats", app.pg.locator("label.format b", has_text=re.compile("^Visio drawing$")).count() == 1)
+    fmt("Visio drawing")
+    app.pg.locator('.export-preview img[alt="Preview of the diagram"]').wait_for(timeout=10000)
+    app.dialog().get_by_text("If a file does not open", exact=False).wait_for(timeout=10000)
+    dlg = app.dialog().inner_text()
+    check("it says what it keeps and that it is new", "Shape Data" in dlg and "not yet tried in visio" in dlg.lower(), dlg[-500:])
+    check("the preview is a picture, not text", app.pg.locator('.export-preview img[alt="Preview of the diagram"]').count() == 1 and app.pg.locator(".export-preview pre").count() == 0)
+    check("a binary file has no Copy button", app.dialog().get_by_role("button", name=re.compile("^Copy")).count() == 0)
+    check("no colour choice is offered, because the drawing has its own", app.dialog().locator("button", has_text=re.compile("^Dark$")).count() == 0)
+    fmt("Diagram picture (SVG)")
+    check("the picture formats still offer it", app.dialog().locator("button", has_text=re.compile("^Dark$")).count() == 1)
+    fmt("Visio drawing")
+    app.pg.screenshot(path=str(SHOTS / "export-visio.png"))
+    with app.pg.expect_download() as dl:
+        app.dialog().get_by_role("button", name=re.compile("^Download")).click()
+    check("it downloads as invoice-approval.vsdx", dl.value.suggested_filename == "invoice-approval.vsdx", dl.value.suggested_filename)
+    exported = workdir / "visio-roundtrip.vsdx"
+    exported.write_bytes(Path(dl.value.path()).read_bytes())
+    raw = exported.read_bytes()
+    check("the download is a zip", raw[:2] == b"PK" and len(raw) > 3000, (raw[:4], len(raw)))
+    z = zipfile.ZipFile(exported)
+    names = set(z.namelist())
+    need = {"[Content_Types].xml", "_rels/.rels", "visio/document.xml", "visio/pages/pages.xml", "visio/pages/page1.xml", "visio/masters/masters.xml", "visio/masters/master1.xml"}
+    check("it holds the parts Visio looks for", need <= names, sorted(need - names))
+    try:
+        trees = {n: ElementTree.fromstring(z.read(n)) for n in names if n.endswith(".xml") or n.endswith(".rels")}
+        well_formed = True
+    except Exception as e:  # noqa
+        well_formed = repr(e)
+    check("every part is well-formed XML", well_formed is True, well_formed)
+    ns = "{http://schemas.microsoft.com/office/visio/2012/main}"
+    page = trees["visio/pages/page1.xml"]
+    shapes = page.find(f"{ns}Shapes").findall(f"{ns}Shape")
+    check("it has a shape for every lane, link and step", len(shapes) == len(d["lanes"]) + len(d["edges"]) + len(d["nodes"]), (len(shapes), len(d["lanes"]), len(d["edges"]), len(d["nodes"])))
+    check("every link is glued at both ends", len(page.find(f"{ns}Connects")) == 2 * len(d["edges"]))
+    texts = [t.text for t in page.iter(f"{ns}Text")]
+    check("the steps and lanes carry their words", all(w in texts for w in ("Check invoice", "Approved?", "Finance", "Counsel")), texts)
+    app.key("Escape")
+
+    # ---- read that drawing back as a new process
+    imp()
+    picker().set_input_files(str(exported))
+    app.pg.wait_for_timeout(400)
+    check("the dialog says the text comes from the drawing", "Read from the Visio drawing visio-roundtrip.vsdx" in app.dialog().inner_text(), app.dialog().inner_text()[:300])
+    pv = app.pg.locator(".preview-box").inner_text()
+    check("the preview counts steps and lanes", "6 steps" in pv and "3 lanes" in pv, pv)
+    check("it explains that the layout is not copied", "laid out again" in pv, pv)
+    app.pg.screenshot(path=str(SHOTS / "import-visio.png"))
+    go().click()
+    app.pg.wait_for_timeout(600)
+    back = app.doc()
+    check("it opens as a new process named after the file", app.pg.locator(".doc-title").inner_text() == "Visio roundtrip", app.pg.locator(".doc-title").inner_text())
+    check("the same steps, links and lanes came back", len(back["nodes"]) == 6 and len(back["edges"]) == 6 and len(back["lanes"]) == 3, (len(back["nodes"]), len(back["edges"]), len(back["lanes"])))
+    who = lambda doc, id: {l: sorted(next(r["name"] for r in doc["roles"] if r["id"] == x) for x in ids) for l, ids in app.step(doc, id).get("raci", {}).items()}
+    check("the roles and who does what came back, by name", sorted(r["name"] for r in back["roles"]) == sorted(r["name"] for r in d["roles"]) and all(who(back, n["id"]) == who(d, n["id"]) for n in d["nodes"]), (who(back, "check"), who(d, "check")))
+    check("the step details came back", app.step(back, "check").get("sla") == app.step(d, "check").get("sla") and app.step(back, "check")["label"] == app.step(d, "check")["label"])
+    check("the imported process matches the schema", valid(back))
+
+    # ---- a flowchart as Visio writes one
+    imp()
+    picker().set_input_files({"name": "orders-flow.vsdx", "mimeType": "application/octet-stream", "buffer": visio_fixture()})
+    app.pg.wait_for_timeout(400)
+    pv = app.pg.locator(".preview-box").inner_text()
+    check("a Visio-made flowchart is read: steps, lanes, roles", "5 steps" in pv and "2 lanes" in pv and "4 roles" in pv, pv)
+    check("loose ends would be mentioned, layout always is", "laid out again" in pv, pv)
+    go().click()
+    app.pg.wait_for_timeout(600)
+    d = app.doc()
+    check("it opens with the swimlanes from the drawing", app.lanes() == 2 and app.nodes() == 5, (app.lanes(), app.nodes()))
+    check("lanes are named as in Visio and steps sit in them", [l["name"] for l in d["lanes"]] == ["Sales", "Warehouse"] and app.step(d, "pick-and-pack")["lane"] == "warehouse" and app.step(d, "check-stock")["lane"] == "sales", [(n["id"], n.get("lane")) for n in d["nodes"]])
+    check("Shape Data became Responsible, Accountable and Informed", app.step(d, "check-stock")["raci"]["R"] == ["sales-rep"] and app.step(d, "check-stock")["raci"]["A"] == ["sales-manager"] and app.step(d, "pick-and-pack")["raci"]["I"] == ["customer"], app.step(d, "check-stock")["raci"])
+    check("Duration became the time limit", app.step(d, "check-stock").get("sla") == "1 day", app.step(d, "check-stock"))
+    check("the decision and the ends were told apart by their masters", app.step(d, "in-stock")["type"] == "decision" and app.step(d, "order-received")["type"] == "start" and app.step(d, "shipped")["type"] == "end", [(n["id"], n["type"]) for n in d["nodes"]])
+    check("the label on a connector came with it", any(e.get("label") == "Yes" for e in d["edges"]) and len(d["edges"]) == 4, d["edges"])
+    check("that process matches the schema", valid(d))
+
+    # ---- the older binary format and broken files
+    imp()
+    picker().set_input_files({"name": "old.vsd", "mimeType": "application/octet-stream", "buffer": b"\xd0\xcf\x11\xe0 not really"})
+    app.pg.wait_for_timeout(300)
+    check("an old .vsd says how to save it as .vsdx", any("older Visio file" in t and "Save As" in t for t in app.toast()), app.toast())
+    check("and the dialog is still waiting for something else", app.dialog().count() == 1 and box().input_value() == "")
+    picker().set_input_files({"name": "broken.vsdx", "mimeType": "application/octet-stream", "buffer": b"this is not a zip file at all"})
+    app.pg.wait_for_timeout(300)
+    check("a file that is not a drawing is refused with a reason", any("not a Visio drawing" in t for t in app.toast()), app.toast())
+    check("and nothing was put in the box", box().input_value() == "")
+    empty = __import__("io").BytesIO()
+    with zipfile.ZipFile(empty, "w") as zz:
+        zz.writestr("visio/document.xml", f"<VisioDocument {VISIO_NS}/>")
+        zz.writestr("visio/_rels/document.xml.rels", f'<Relationships {VISIO_RELS}/>')
+    picker().set_input_files({"name": "empty.vsdx", "mimeType": "application/octet-stream", "buffer": empty.getvalue()})
+    app.pg.wait_for_timeout(300)
+    check("a drawing with nothing to read says so", any("has no pages" in t or "No steps were found" in t for t in app.toast()), app.toast())
+
+    # ---- Visio's own table of a flowchart, pasted
+    box().fill(VISIO_TABLE)
+    pv = app.pg.locator(".preview-box").inner_text()
+    check("a table with Next Step ID is read as a flowchart", "6 steps" in pv and "3 lanes" in pv, pv)
+    check("it says the links come from the next-step column", "linked by the next-step column" in pv, pv)
+    go().click()
+    app.pg.wait_for_timeout(600)
+    d = app.doc()
+    labels = {n["id"]: n["label"] for n in d["nodes"]}
+    arrows = sorted((labels[e["source"]], labels[e["target"]], e.get("label", "")) for e in d["edges"])
+    check("the steps are linked as the table says, with the branch labels", arrows == sorted([("Order placed", "Check stock", ""), ("Check stock", "In stock?", ""), ("In stock?", "Pack it", "Yes"), ("In stock?", "Back-order", "No"), ("Pack it", "Done", ""), ("Back-order", "Check stock", "")]), arrows)
+    check("Shape Type and Function became step types and lanes", [l["name"] for l in d["lanes"]] == ["Customer", "Sales", "Warehouse"] and [n["type"] for n in d["nodes"]] == ["start", "task", "decision", "task", "task", "end"], [(n["label"], n["type"], n.get("lane")) for n in d["nodes"]])
+
+    # ---- dropping a drawing on the window
+    app.pg.evaluate_handle("() => 0")
+    b64 = base64.b64encode(visio_fixture()).decode()
+    dt = app.pg.evaluate_handle("(b64) => { const bin = atob(b64); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); const dt = new DataTransfer(); dt.items.add(new File([bytes], 'dropped-flow.vsdx', { type: '' })); return dt }", b64)
+    app.pg.dispatch_event("body", "dragenter", {"dataTransfer": dt})
+    app.pg.dispatch_event("body", "drop", {"dataTransfer": dt})
+    app.pg.wait_for_timeout(500)
+    check("dropping a .vsdx opens Import with the drawing read", app.dialog().count() == 1 and "Read from the Visio drawing dropped-flow.vsdx" in app.dialog().inner_text() and "5 steps" in app.pg.locator(".preview-box").inner_text(), app.dialog().inner_text()[:300])
+    app.key("Escape")
+    check("no console errors", not app.errors, app.errors)
+
+
 # ---------------------------------------------------------------- run
 
 def main():

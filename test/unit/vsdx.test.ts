@@ -1,0 +1,259 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { strToU8, unzipSync, zipSync } from 'fflate'
+import sample from '../../src/sample.raci.json'
+import { tidy, type ProcessFile } from '../../src/model'
+import { fromRaciCsv } from '../../src/codecs/csv'
+import { fromVsdx, toVsdx } from '../../src/codecs/vsdx'
+import { kid, kids, parseXml } from '../../src/codecs/xml'
+
+const base = (): ProcessFile => tidy(JSON.parse(JSON.stringify(sample)) as ProcessFile)
+
+// ---- the XML reader ----
+
+test('the XML reader handles entities, CDATA, comments, mixed text and attributes', () => {
+  const doc = parseXml(`<?xml version="1.0"?><!-- c --><a:Root xmlns:a="u" ID="1"><Text>One &amp; <cp IX="0"/>two<fld>3</fld>&#x41;<![CDATA[<b>]]></Text><E v='x"y' w="&lt;"/></a:Root>`)
+  const root = doc.children[0]
+  assert.equal(root.name, 'Root')
+  assert.equal(root.attrs.ID, '1')
+  assert.equal(kid(root, 'Text')!.text, 'One & two3A<b>')
+  assert.equal(kid(root, 'E')!.attrs.v, 'x"y')
+  assert.equal(kid(root, 'E')!.attrs.w, '<')
+})
+
+// ---- Visio's table (Process Step ID, Next Step ID, Connector Label, Shape Type, Function) ----
+
+test('a Visio flowchart table links steps by Next Step ID and puts Function in lanes', () => {
+  const table = [
+    'Process Step ID,Process Step Description,Next Step ID,Connector Label,Shape Type,Function,Phase',
+    '1,Order placed,2,,Start/End,Customer,Intake',
+    '2,Receive order,3,,Process,Sales,Intake',
+    '3,In stock?,"4,5","Yes,No",Decision,Warehouse,Fulfil',
+    '4,Ship it,6,,Process,Warehouse,Fulfil',
+    '5,Back-order,2,,Process,Warehouse,Fulfil',
+    '6,Done,,,Start/End,Customer,Close',
+  ].join('\n')
+  const { file, warnings } = fromRaciCsv(table, 'Orders')
+  const label = (id: string) => file.nodes.find((n) => n.id === id)!.label
+  assert.deepEqual(file.nodes.map((n) => [n.label, n.type, n.lane]), [
+    ['Order placed', 'start', 'customer'],
+    ['Receive order', 'task', 'sales'],
+    ['In stock?', 'decision', 'warehouse'],
+    ['Ship it', 'task', 'warehouse'],
+    ['Back-order', 'task', 'warehouse'],
+    ['Done', 'end', 'customer'],
+  ])
+  assert.deepEqual(file.lanes!.map((l) => l.name), ['Customer', 'Sales', 'Warehouse'])
+  assert.deepEqual(file.edges.map((e) => [label(e.source), label(e.target), e.label ?? '']), [
+    ['Order placed', 'Receive order', ''],
+    ['Receive order', 'In stock?', ''],
+    ['In stock?', 'Ship it', 'Yes'],
+    ['In stock?', 'Back-order', 'No'],
+    ['Ship it', 'Done', ''],
+    ['Back-order', 'Receive order', ''],
+  ])
+  assert.deepEqual(file.nodes[1].metadata, { Phase: 'Intake' })
+  assert.ok(warnings.some((w) => /linked by the next-step column/.test(w)))
+  assert.ok(!warnings.some((w) => /row order/.test(w)))
+})
+
+test('a next step that is not in the table is reported, and an empty column falls back to row order', () => {
+  const a = fromRaciCsv('Process Step ID,Process Step Description,Next Step ID\n1,One,2\n2,Two,9', 'x')
+  assert.equal(a.file.edges.length, 1)
+  assert.ok(a.warnings.some((w) => /Row 3: the next step “9” is not in the table/.test(w)))
+  const b = fromRaciCsv('Step,Next Step ID\nOne,\nTwo,\nThree,', 'x')
+  assert.equal(b.file.edges.length, 2)
+  assert.ok(b.warnings.some((w) => /row order/.test(w)))
+})
+
+// ---- a Visio drawing ----
+
+const NS = 'xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+const RELS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"'
+const pkg = (page: string, masters = '', extra: Record<string, string> = {}) =>
+  zipSync(Object.fromEntries(Object.entries({
+    '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+    'visio/document.xml': `<VisioDocument ${NS}/>`,
+    'visio/_rels/document.xml.rels': `<Relationships ${RELS}><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`,
+    'visio/pages/pages.xml': `<Pages ${NS}><Page ID="0" Name="Flow" NameU="Flow"><Rel r:id="rId1"/></Page></Pages>`,
+    'visio/pages/_rels/pages.xml.rels': `<Relationships ${RELS}><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`,
+    'visio/pages/page1.xml': page,
+    ...(masters ? { 'visio/masters/masters.xml': masters } : {}),
+    ...extra,
+  }).map(([k, v]) => [k, strToU8(v)])))
+
+const cells = (o: Record<string, number | string>) => Object.entries(o).map(([n, v]) => `<Cell N="${n}" V="${v}"/>`).join('')
+const box = (id: number, master: number, x: number, y: number, text: string, extra = '', w = 1.4, h = 0.6) =>
+  `<Shape ID="${id}" Type="Shape" Master="${master}">${cells({ PinX: x, PinY: y, Width: w, Height: h })}${extra}<Text>${text}</Text></Shape>`
+const data = (rows: [string, string][]) => `<Section N="Property">${rows.map(([l, v]) => `<Row N="${l.replace(/\W/g, '')}"><Cell N="Value" V="${v}"/><Cell N="Label" V="${l}"/></Row>`).join('')}</Section>`
+const line = (id: number, from: number, to: number, text = '', extra: Record<string, number> = {}) =>
+  `<Shape ID="${id}" Type="Shape" Master="3">${cells({ PinX: 5, PinY: 5, Width: 1, Height: 0, BeginX: 4, BeginY: 5, EndX: 6, EndY: 5, ...extra })}${text ? `<Text>${text}</Text>` : ''}</Shape>`
+
+test('a cross-functional flowchart from Visio: lanes from the swimlane shapes, steps by master name, links from the connectors', () => {
+  const masters = `<Masters ${NS}>${['Process', 'Decision', 'Dynamic connector', 'Swimlane', 'Start/End', 'Separator', 'Cross-functional Flowchart'].map((n, i) => `<Master ID="${i + 1}" NameU="${n}"/>`).join('')}</Masters>`
+  // the container is a group at the page origin, so its lanes are placed in page coordinates
+  const container = `<Shape ID="1" Type="Group" Master="7">${cells({ PinX: 5, PinY: 3, Width: 10, Height: 6 })}<Shapes>${box(2, 4, 5, 4.5, 'Finance', '', 10, 3)}${box(3, 4, 5, 1.5, 'Counsel', '', 10, 3)}${box(4, 6, 5, 3, '', '', 10, 0.1)}</Shapes></Shape>`
+  const page = `<PageContents ${NS}><Shapes>${container}
+    ${box(10, 5, 1.5, 4.5, 'Invoice received')}
+    ${box(11, 1, 4, 4.5, 'Check invoice', data([['Owner', 'AP Clerk'], ['Accountable', 'Manager'], ['Duration', '2 days'], ['Description', 'Match it to the PO'], ['Cost', '12']]))}
+    ${box(12, 2, 6.5, 4.5, 'Approved?')}
+    ${box(13, 1, 6.5, 1.5, 'Review terms', data([['Responsible', 'Counsel, Paralegal']]))}
+    ${box(14, 5, 9, 4.5, 'Done')}
+    ${line(20, 10, 11)}${line(21, 11, 12)}${line(22, 12, 14, 'Yes')}${line(23, 12, 13, 'Needs review')}${line(24, 12, 13, '', { BeginArrow: 13, EndArrow: 0 })}${line(25, 0, 0)}
+  </Shapes><Connects>
+    <Connect FromSheet="20" FromCell="BeginX" FromPart="9" ToSheet="10" ToCell="PinX" ToPart="3"/><Connect FromSheet="20" FromCell="EndX" FromPart="12" ToSheet="11" ToCell="PinX" ToPart="3"/>
+    <Connect FromSheet="21" FromCell="BeginX" FromPart="9" ToSheet="11" ToCell="PinX" ToPart="3"/><Connect FromSheet="21" FromCell="EndX" FromPart="12" ToSheet="12" ToCell="PinX" ToPart="3"/>
+    <Connect FromSheet="22" FromCell="BeginX" FromPart="9" ToSheet="12" ToCell="PinX" ToPart="3"/><Connect FromSheet="22" FromCell="EndX" FromPart="12" ToSheet="14" ToCell="PinX" ToPart="3"/>
+    <Connect FromSheet="23" FromCell="BeginX" FromPart="9" ToSheet="12" ToCell="PinX" ToPart="3"/><Connect FromSheet="23" FromCell="EndX" FromPart="12" ToSheet="13" ToCell="PinX" ToPart="3"/>
+    <Connect FromSheet="24" FromCell="BeginX" FromPart="9" ToSheet="12" ToCell="PinX" ToPart="3"/><Connect FromSheet="24" FromCell="EndX" FromPart="12" ToSheet="13" ToCell="PinX" ToPart="3"/>
+  </Connects></PageContents>`
+  const { file, warnings } = fromVsdx(pkg(page, masters), 'Invoices')
+  assert.equal(file.name, 'Invoices')
+  assert.deepEqual(file.lanes!.map((l) => l.name), ['Finance', 'Counsel'])
+  assert.deepEqual(file.nodes.map((n) => [n.label, n.type, n.lane]), [
+    ['Invoice received', 'start', 'finance'],
+    ['Check invoice', 'task', 'finance'],
+    ['Approved?', 'decision', 'finance'],
+    ['Done', 'end', 'finance'],
+    ['Review terms', 'task', 'counsel'],
+  ])
+  const name = (id: string) => file.nodes.find((n) => n.id === id)!.label
+  assert.deepEqual(file.edges.map((e) => [name(e.source), name(e.target), e.label ?? '']), [
+    ['Invoice received', 'Check invoice', ''],
+    ['Check invoice', 'Approved?', ''],
+    ['Approved?', 'Done', 'Yes'],
+    ['Approved?', 'Review terms', 'Needs review'],
+    ['Review terms', 'Approved?', ''], // the arrow head was on the first end
+  ])
+  const check = file.nodes.find((n) => n.label === 'Check invoice')!
+  const names = (ids: string[] | undefined) => (ids ?? []).map((id) => file.roles.find((r) => r.id === id)!.name)
+  assert.deepEqual(names(check.raci?.R), ['AP Clerk'])
+  assert.deepEqual(names(check.raci?.A), ['Manager'])
+  assert.deepEqual(names(file.nodes.find((n) => n.label === 'Review terms')!.raci?.R), ['Counsel', 'Paralegal'])
+  assert.equal(check.sla, '2 days')
+  assert.equal(check.description, 'Match it to the PO')
+  assert.deepEqual(check.metadata, { Cost: '12' })
+  assert.ok(warnings.some((w) => /not attached to a step at both ends/.test(w)))
+  assert.ok(warnings.some((w) => /laid out again/.test(w)))
+})
+
+test('shapes with no masters are told apart by their outline, and lanes that run left to right are read too', () => {
+  const diamond = (id: number, x: number, y: number, text: string) =>
+    `<Shape ID="${id}" Type="Shape" NameU="Sheet.${id}">${cells({ PinX: x, PinY: y, Width: 2, Height: 1 })}<Section N="Geometry" IX="0"><Row T="MoveTo" IX="1"><Cell N="X" V="1"/><Cell N="Y" V="0"/></Row><Row T="LineTo" IX="2"><Cell N="X" V="2"/><Cell N="Y" V="0.5"/></Row><Row T="LineTo" IX="3"><Cell N="X" V="1"/><Cell N="Y" V="1"/></Row><Row T="LineTo" IX="4"><Cell N="X" V="0"/><Cell N="Y" V="0.5"/></Row><Row T="LineTo" IX="5"><Cell N="X" V="1"/><Cell N="Y" V="0"/></Row></Section><Text>${text}</Text></Shape>`
+  const lane = (id: number, x: number, text: string) => `<Shape ID="${id}" Type="Shape" NameU="Swimlane">${cells({ PinX: x, PinY: 4, Width: 3, Height: 8 })}<Text>${text}</Text></Shape>`
+  const plain = (id: number, x: number, y: number, text: string) => `<Shape ID="${id}" Type="Shape" NameU="Sheet.${id}">${cells({ PinX: x, PinY: y, Width: 1.5, Height: 0.7 })}<Text>${text}</Text></Shape>`
+  const page = `<PageContents ${NS}><Shapes>${lane(1, 1.5, 'Customer')}${lane(2, 4.5, 'Shop')}${plain(10, 1.5, 6, 'Order')}${diamond(11, 4.5, 4, 'In stock?')}</Shapes><Connects><Connect FromSheet="30" FromCell="BeginX" ToSheet="10"/><Connect FromSheet="30" FromCell="EndX" ToSheet="11"/></Connects></PageContents>`
+  const { file, warnings } = fromVsdx(pkg(page.replace('</Shapes>', `<Shape ID="30" Type="Shape" NameU="Sheet.30">${cells({ BeginX: 1, BeginY: 1, EndX: 2, EndY: 2, PinX: 1, PinY: 1, Width: 1, Height: 1 })}</Shape></Shapes>`)), '', 'Shop')
+  assert.deepEqual(file.lanes!.map((l) => l.name), ['Customer', 'Shop'])
+  assert.deepEqual(file.nodes.map((n) => [n.label, n.type, n.lane]), [['Order', 'task', 'customer'], ['In stock?', 'decision', 'shop']])
+  assert.equal(file.edges.length, 1)
+  assert.ok(warnings.some((w) => /left to right/.test(w)))
+})
+
+test('things that are not a readable drawing are refused with a reason', () => {
+  assert.throws(() => fromVsdx(new Uint8Array([1, 2, 3, 4])), /not a Visio drawing/)
+  assert.throws(() => fromVsdx(zipSync({ 'hello.txt': strToU8('hi') })), /no visio\/document\.xml/)
+  assert.throws(() => fromVsdx(pkg(`<PageContents ${NS}><Shapes/></PageContents>`)), /No steps were found/)
+})
+
+// ---- writing a drawing ----
+
+test('a drawing that would unpack to far more XML than any drawing holds is refused, not opened', () => {
+  const big = zipSync({ 'visio/document.xml': strToU8('<VisioDocument/>'), 'visio/pages/page1.xml': new Uint8Array(101_000_000) }, { level: 1 })
+  assert.ok(big.length < 1_000_000, 'zeros pack down to almost nothing')
+  assert.throws(() => fromVsdx(big, 'Big'), /too big to read/)
+})
+
+test('the drawing holds the parts Visio expects, and every part is well-formed XML', () => {
+  const { bytes, warnings } = toVsdx(base())
+  const parts = unzipSync(bytes)
+  assert.deepEqual(Object.keys(parts).sort(), [
+    '[Content_Types].xml',
+    '_rels/.rels',
+    'visio/_rels/document.xml.rels',
+    'visio/document.xml',
+    'visio/masters/_rels/masters.xml.rels',
+    'visio/masters/master1.xml',
+    'visio/masters/masters.xml',
+    'visio/pages/_rels/page1.xml.rels',
+    'visio/pages/_rels/pages.xml.rels',
+    'visio/pages/page1.xml',
+    'visio/pages/pages.xml',
+  ])
+  const roots: Record<string, string> = { '[Content_Types].xml': 'Types', '_rels/.rels': 'Relationships', 'visio/document.xml': 'VisioDocument', 'visio/masters/masters.xml': 'Masters', 'visio/masters/master1.xml': 'MasterContents', 'visio/pages/pages.xml': 'Pages', 'visio/pages/page1.xml': 'PageContents' }
+  for (const [name, root] of Object.entries(roots)) assert.equal(parseXml(new TextDecoder().decode(parts[name])).children[0].name, root, name)
+  assert.ok(warnings.length > 0)
+  const page = parseXml(new TextDecoder().decode(parts['visio/pages/page1.xml'])).children[0]
+  const ids = kid(page, 'Shapes')!.children.map((s) => s.attrs.ID)
+  assert.equal(new Set(ids).size, ids.length, 'shape ids are unique')
+  const f = base()
+  assert.equal(ids.length, (f.lanes?.length ?? 0) + f.edges.length + f.nodes.length)
+  assert.equal(kid(page, 'Connects')!.children.length, f.edges.length * 2)
+})
+
+test('the package hangs together: every relationship leads to a part, every part has a type, and connectors name real steps', () => {
+  const parts = unzipSync(toVsdx(base()).bytes)
+  const text = (name: string) => new TextDecoder().decode(parts[name])
+  // every relationship target exists, resolved against the folder of the part that owns the relationships
+  for (const name of Object.keys(parts).filter((n) => n.endsWith('.rels'))) {
+    // the package's own relationships (_rels/.rels) resolve from the top; the others from the folder of the part they belong to
+    const owner = name === '_rels/.rels' ? '' : name.replace(/_rels\/([^/]+)\.rels$/, '$1')
+    const folder = owner.includes('/') ? owner.slice(0, owner.lastIndexOf('/') + 1) : ''
+    for (const rel of kids(parseXml(text(name)).children[0], 'Relationship')) {
+      const parts2 = (folder + rel.attrs.Target).split('/')
+      const resolved: string[] = []
+      for (const seg of parts2) seg === '..' ? resolved.pop() : resolved.push(seg)
+      assert.ok(resolved.join('/') in parts, `${name}: ${rel.attrs.Target} leads to a part`)
+    }
+  }
+  // every part except the type list and the relationship files is declared there
+  const declared = kids(parseXml(text('[Content_Types].xml')).children[0], 'Override').map((o) => o.attrs.PartName.slice(1))
+  for (const name of Object.keys(parts).filter((n) => !n.endsWith('.rels') && n !== '[Content_Types].xml')) assert.ok(declared.includes(name), `${name} has a content type`)
+  for (const d of declared) assert.ok(d in parts, `${d} exists`)
+  // each connector is an instance of the master the page lists, and is glued through steps that exist
+  const page = parseXml(text('visio/pages/page1.xml')).children[0]
+  const shapes = kid(page, 'Shapes')!.children
+  const names = new Set(shapes.map((s) => s.attrs.NameU))
+  const masterIds = kids(parseXml(text('visio/masters/masters.xml')).children[0], 'Master').map((m) => m.attrs.ID)
+  const wires = shapes.filter((s) => s.attrs.Master)
+  assert.equal(wires.length, base().edges.length)
+  for (const w of wires) {
+    assert.ok(masterIds.includes(w.attrs.Master!), 'its master is defined')
+    for (const c of kids(w, 'Cell').filter((c) => /^(Beg|End)Trigger$/.test(c.attrs.N ?? ''))) {
+      const target = /^_XFTRIGGER\((.+)!EventXFMod\)$/.exec(c.attrs.F ?? '')?.[1]
+      assert.ok(target && names.has(target), `${c.attrs.N} watches a shape that exists (${target})`)
+    }
+  }
+})
+
+test('a process written as a drawing and read back keeps its steps, links, lanes and who is involved', () => {
+  const f = base()
+  const back = fromVsdx(toVsdx(f).bytes, 'Back').file
+  const label = (p: ProcessFile, id: string) => p.nodes.find((n) => n.id === id)!.label
+  const laneName = (p: ProcessFile, id?: string) => p.lanes?.find((l) => l.id === id)?.name
+  const roles = (p: ProcessFile, ids: string[] | undefined) => (ids ?? []).map((r) => p.roles.find((x) => x.id === r)!.name).sort()
+  assert.deepEqual(back.lanes!.map((l) => l.name), f.lanes!.map((l) => l.name))
+  assert.equal(back.nodes.length, f.nodes.length)
+  for (const n of f.nodes) {
+    const m = back.nodes.find((x) => x.id === n.id)!
+    assert.ok(m, `step ${n.id} is still there under its own id`)
+    assert.equal(m.label, n.label)
+    assert.equal(m.type, n.type)
+    assert.equal(laneName(back, m.lane), laneName(f, n.lane), `${n.label}: lane`)
+    for (const l of ['R', 'A', 'C', 'I'] as const) assert.deepEqual(roles(back, m.raci?.[l]), roles(f, n.raci?.[l]), `${n.label}: ${l}`)
+    assert.equal(m.description, n.description)
+    assert.equal(m.sla, n.sla)
+    assert.equal(m.notes, n.notes)
+  }
+  const edge = (p: ProcessFile) => p.edges.map((e) => `${label(p, e.source)} > ${label(p, e.target)} ${e.label ?? e.condition ?? ''}`.trim()).sort()
+  assert.deepEqual(edge(back), edge(f).map((s) => s))
+})
+
+test('awkward text survives a trip through a drawing', () => {
+  let f = base()
+  f = { ...f, nodes: f.nodes.map((n, i) => (i === 1 ? { ...n, label: 'Pay "A&B" <now> ’x’', notes: 'Line one\nLine <two> & \u0001 more' } : n)) }
+  const back = fromVsdx(toVsdx(f).bytes, 'x').file
+  const m = back.nodes.find((n) => n.id === f.nodes[1].id)!
+  assert.equal(m.label, 'Pay "A&B" <now> ’x’')
+  assert.equal(m.notes, 'Line one Line <two> & more')
+})

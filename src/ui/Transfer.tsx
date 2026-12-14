@@ -1,12 +1,12 @@
 // Moving processes in and out: import, export and connecting to GitHub.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  EXPORT_FORMATS, IMPORT_FORMATS, exportText, importText, mergeCsv,
+  EXPORT_FORMATS, IMPORT_FORMATS, VSDX_MIME, exportText, fromVsdx, importText, isOldVisioName, isVisioName, mergeCsv, toVsdx,
   type ExportFormat, type ExportOptions, type ImportFormat, type ImportResult,
 } from '../codecs'
 import { svgToPng } from '../codecs/image'
 import { toSvg } from '../codecs/svg'
-import { slug, type ProcessFile } from '../model'
+import { serialize, slug, type ProcessFile } from '../model'
 import { parseRepo, savedConnections, type GitHubConfig, type SavedConnection } from '../storage/github'
 import { describeError } from '../storage/types'
 import { Switch, Seg } from './Dialogs'
@@ -32,6 +32,8 @@ export function ImportDialog(props: {
   const [name, setName] = useState('')
   const [format, setFormat] = useState<ImportFormat | 'auto'>('auto')
   const [mode, setMode] = useState<'new' | 'merge'>('new')
+  /** what was found while turning a Visio drawing into text */
+  const [notes, setNotes] = useState<string[]>([])
   const [hover, setHover] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
 
@@ -44,16 +46,33 @@ export function ImportDialog(props: {
         const m = mergeCsv(props.open, text)
         return { ok: true, result: { ...result, file: m.file, warnings: m.warnings }, merged: { updated: m.updated } }
       }
-      return { ok: true, result }
+      return { ok: true, result: notes.length ? { ...result, warnings: [...notes, ...result.warnings] } : result }
     } catch (e) {
       return { ok: false, error: (e as Error).message }
     }
-  }, [text, name, format, mode, props.open])
+  }, [text, name, format, mode, notes, props.open])
 
   const read = async (f: File | undefined) => {
     if (!f) return
+    if (isOldVisioName(f.name)) return kit.toast('That is an older Visio file (.vsd). In Visio choose File, Save As, and pick Visio Drawing (.vsdx), then import that.', 'error')
+    if (isVisioName(f.name)) {
+      if (f.size > 60_000_000) return kit.toast('That drawing is too big to read here (over 60 MB).', 'error')
+      try {
+        // a Visio drawing is turned into a process; what is shown, and imported, is that process
+        const title = f.name.replace(/\.[^.]*$/, '').replace(/[-_]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) || 'Imported drawing'
+        const made = fromVsdx(new Uint8Array(await f.arrayBuffer()), title)
+        setText(serialize(made.file))
+        setNotes(made.warnings)
+        setName(f.name)
+        setFormat('auto')
+      } catch (e) {
+        kit.toast((e as Error).message, 'error')
+      }
+      return
+    }
     if (f.size > 5_000_000) return kit.toast('That file is too big to be a process (over 5 MB).', 'error')
     setText(await f.text())
+    setNotes([])
     setName(f.name)
     setFormat('auto')
   }
@@ -103,11 +122,11 @@ export function ImportDialog(props: {
       >
         <Icon name="upload" size={22} />
         <p>Drop a file here, or <button className="link" onClick={() => picker.current?.click()}>choose one</button>. You can also paste text below.</p>
-        <input ref={picker} type="file" hidden aria-label="Choose a file to import" accept=".json,.md,.markdown,.mmd,.mermaid,.csv,.tsv,.txt,text/*,application/json" onChange={(e) => (void read(e.target.files?.[0]), (e.target.value = ''))} />
+        <input ref={picker} type="file" hidden aria-label="Choose a file to import" accept=".json,.md,.markdown,.mmd,.mermaid,.csv,.tsv,.txt,.vsdx,.vsdm,text/*,application/json" onChange={(e) => (void read(e.target.files?.[0]), (e.target.value = ''))} />
       </div>
       <label className="field">
-        <span>{name ? `Text from ${name}` : 'Paste a RACI table from Excel, a Mermaid flowchart, a Markdown note or a process file'}</span>
-        <textarea id="f-import-text" data-autofocus rows={8} spellCheck={false} value={text} placeholder={'Step,Clerk,Manager\nReceive invoice,R,I\nApprove,C,A/R'} onChange={(e) => (setText(e.target.value), setName(''))} />
+        <span>{name ? (isVisioName(name) ? `Read from the Visio drawing ${name}. This is what will be imported.` : `Text from ${name}`) : 'Paste a RACI table from Excel, a Mermaid flowchart, a Markdown note or a process file, or choose a Visio drawing'}</span>
+        <textarea id="f-import-text" data-autofocus rows={8} spellCheck={false} value={text} placeholder={'Step,Clerk,Manager\nReceive invoice,R,I\nApprove,C,A/R'} onChange={(e) => (setText(e.target.value), setName(''), setNotes([]))} />
       </label>
       <div className="row2">
         <label className="field">
@@ -166,17 +185,23 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
 
   const out = useMemo(() => {
     try {
+      if (format === 'vsdx') {
+        // the preview is the same diagram as a picture, in the light colours the drawing is made in
+        const made = toVsdx(file)
+        const s = toSvg(file, { theme: 'light', title: false })
+        return { text: s.text, bytes: made.bytes, warnings: made.warnings, width: s.width, height: s.height }
+      }
       if (format === 'png') {
         const s = toSvg(file, opts.svg)
-        return { text: s.text, warnings: [] as string[], width: s.width, height: s.height }
+        return { text: s.text, bytes: undefined, warnings: [] as string[], width: s.width, height: s.height }
       }
-      return { ...exportText(file, format, format === 'report' ? { ...opts, report: { ...opts.report, date: today() } } : opts), width: 0, height: 0 }
+      return { ...exportText(file, format, format === 'report' ? { ...opts, report: { ...opts.report, date: today() } } : opts), bytes: undefined, width: 0, height: 0 }
     } catch (e) {
-      return { text: '', warnings: [(e as Error).message], width: 0, height: 0 }
+      return { text: '', bytes: undefined, warnings: [(e as Error).message], width: 0, height: 0 }
     }
   }, [file, format, opts])
-  const image = format === 'svg' || format === 'png'
-  const isText = format !== 'png'
+  const image = format === 'svg' || format === 'png' || format === 'vsdx'
+  const isText = format !== 'png' && format !== 'vsdx'
   // inside another page (a preview, an embed) the browser often refuses downloads, so Copy matters more
   const embedded = useMemo(() => {
     try {
@@ -189,6 +214,7 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
   const save = async () => {
     try {
       if (format === 'png') download(fileName, await svgToPng(out.text, out.width, out.height, scale), 'image/png')
+      else if (format === 'vsdx' && out.bytes) download(fileName, new Blob([out.bytes as BlobPart], { type: VSDX_MIME }), VSDX_MIME)
       else download(fileName, out.text, info.mime)
     } catch (e) {
       kit.toast(`Could not make the file: ${describeError(e)}`, 'error')
@@ -214,7 +240,7 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
         </>
       }
     >
-      {embedded && <p className="notice small">This page is open inside another page, which often blocks downloads. If nothing downloads, use Copy and paste the text into a file.</p>}
+      {embedded && <p className="notice small">This page is open inside another page, which often blocks downloads. {isText ? 'If nothing downloads, use Copy and paste the text into a file.' : 'If nothing downloads, open the app in its own browser tab.'}</p>}
       <div className="export-grid">
         <fieldset className="formats">
           <legend>Format</legend>
@@ -257,7 +283,7 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
                 <Switch checked={!!opts.board.stepId} onChange={(stepId) => patch('board', { stepId })} label="Step id column" help="Handy for matching rows when you import changes back." />
               </>
             )}
-            {image && (
+            {image && format !== 'vsdx' && (
               <>
                 <Row label="Colours"><Seg label="Colours" value={opts.svg.theme ?? 'light'} onChange={(theme) => patch('svg', { theme })} options={[['light', 'Light'], ['dark', 'Dark']]} /></Row>
                 <Switch checked={opts.svg.title !== false} onChange={(title) => patch('svg', { title })} label="Process name above the diagram" />

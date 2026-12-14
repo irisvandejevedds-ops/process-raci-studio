@@ -10,9 +10,10 @@ import { toSvg, type SvgOptions } from './svg'
 
 export type { ImportResult } from './csv'
 export { markdownTables } from './markdown'
+export { VSDX_MIME, fromVsdx, isOldVisioName, isVisioName, toVsdx } from './vsdx'
 
 export type ImportFormat = 'json' | 'markdown' | 'mermaid' | 'csv'
-export type ExportFormat = 'json' | 'report' | 'markdown' | 'mermaid' | 'csv' | 'board' | 'svg' | 'png'
+export type ExportFormat = 'json' | 'report' | 'markdown' | 'mermaid' | 'csv' | 'board' | 'vsdx' | 'svg' | 'png'
 
 export const IMPORT_FORMATS: { id: ImportFormat; label: string; hint: string }[] = [
   { id: 'json', label: 'Process file (.raci.json)', hint: 'Exactly what this app saves' },
@@ -38,14 +39,15 @@ export const EXPORT_FORMATS: ExportInfo[] = [
   { id: 'mermaid', label: 'Mermaid flowchart', ext: '.mmd', mime: 'text/plain', description: 'The diagram as text that GitHub, Notion and Obsidian can draw.', loses: 'Roles, RACI, details and layout.' },
   { id: 'csv', label: 'RACI table', ext: '.csv', mime: 'text/csv', description: 'Steps by roles, for Excel or Google Sheets. Edit it there and import it back.', loses: 'Links and layout.' },
   { id: 'board', label: 'Task board', ext: '.csv', mime: 'text/csv', description: 'One row per step with owners, groups and dependencies, ready to import into monday, Asana, Trello or Jira.', loses: 'Layout. Tools read columns as text, so check the mapping on first import.' },
+  { id: 'vsdx', label: 'Visio drawing', ext: '.vsdx', mime: 'application/vnd.ms-visio.drawing', description: 'Swimlanes, steps and connectors as a drawing Visio can open and edit. Each step carries who is involved and its details as Shape Data.', loses: 'Colours and the exact layout are simplified. New and not yet tried in Visio itself.' },
   { id: 'svg', label: 'Diagram picture (SVG)', ext: '.svg', mime: 'image/svg+xml', description: 'The swimlane diagram as a sharp picture for slides and documents.', loses: 'The RACI matrix.' },
   { id: 'png', label: 'Diagram picture (PNG)', ext: '.png', mime: 'image/png', description: 'The same picture as a PNG.', loses: 'The RACI matrix.' },
 ]
 
 export interface ExportOptions { markdown?: MarkdownOptions; csv?: RaciCsvOptions; board?: BoardOptions; svg?: SvgOptions; report?: ReportOptions }
 
-/** Text for the formats that are text (everything except PNG). */
-export function exportText(file: ProcessFile, format: Exclude<ExportFormat, 'png'>, opts: ExportOptions = {}): { text: string; warnings: string[] } {
+/** Text for the formats that are text (everything except the Visio drawing and the PNG picture). */
+export function exportText(file: ProcessFile, format: Exclude<ExportFormat, 'png' | 'vsdx'>, opts: ExportOptions = {}): { text: string; warnings: string[] } {
   switch (format) {
     case 'json': return { text: serialize(file), warnings: [] }
     case 'report': return toReport(file, opts.report)

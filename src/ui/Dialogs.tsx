@@ -210,7 +210,7 @@ export function HelpDialog(props: { onClose(): void; onSample(): void }) {
             <li><b>A folder on this computer</b> (Chrome or Edge): real <code>.raci.json</code> files you can put under git or share. Saved automatically.</li>
             <li><b>A GitHub repository</b>: every save is a commit. You need a token; see the connect window.</li>
           </ul>
-          <p>Use <b>Export</b> for a picture (SVG or PNG), a Mermaid diagram, a Markdown note, a RACI table for Excel, or a task board file for monday and similar tools.</p>
+          <p>Use <b>Export</b> for a picture (SVG or PNG), a Visio drawing, a Mermaid diagram, a Markdown note, a RACI table for Excel, or a task board file for monday and similar tools. <b>Import</b> reads those tables and notes back, and Visio drawings (.vsdx).</p>
         </section>
         <section>
           <h3>Keyboard</h3>

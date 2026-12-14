@@ -58,8 +58,13 @@ The file is generated from the code. After changing the code run `npm run build:
 - Command palette (`Ctrl K`) to jump to a step or run any command.
 
 **Move data in and out**
-- Import: process JSON, a RACI table as CSV, a Mermaid flowchart (including lanes written as `subgraph`), or a Markdown note. Paste text, choose a file, drop a file anywhere on the window, or press `Ctrl V` on the diagram with a table copied from Excel and Import opens with it. You can open it as a new process or merge it into the one you have open.
-- Export: JSON, a report page, Markdown, Mermaid, RACI table CSV (opens in Excel), a task-board CSV for monday and similar tools (one row per step, the lane as its group, Responsible as the owner, a *Depends on* column from the links, plus status, time limit and notes), SVG and PNG pictures.
+- Import: process JSON, a RACI table as CSV, a flowchart table from Visio, a Visio drawing (`.vsdx`), a Mermaid flowchart (including lanes written as `subgraph`), or a Markdown note. Paste text, choose a file, drop a file anywhere on the window, or press `Ctrl V` on the diagram with a table copied from Excel and Import opens with it. You can open it as a new process or merge it into the one you have open.
+- Export: JSON, a report page, Markdown, Mermaid, a Visio drawing (`.vsdx`), RACI table CSV (opens in Excel), a task-board CSV for monday and similar tools (one row per step, the lane as its group, Responsible as the owner, a *Depends on* column from the links, plus status, time limit and notes), SVG and PNG pictures.
+- **Visio.**
+  - *A table from Visio.* A table with the headings of Visio's Data Visualizer flowchart workbooks (Process Step ID, Process Step Description, Next Step ID, Connector Label, Shape Type, Function, Phase) is read as a flowchart; save the sheet as CSV first, because `.xlsx` is not read yet: *Next Step ID* makes the links (several ids separated by commas make a branch, *Connector Label* names each branch, for example *Yes, No*), *Shape Type* gives the step type and *Function* the lane. Any other column is kept as a detail on the step. The headings are matched without regard to case, and the exact names are from memory, not checked against every Visio version. A table with no *Next Step ID* column is linked in row order, as before.
+  - *A drawing.* Import reads `.vsdx` (and `.vsdm`) files: steps, the connectors between them, swimlanes, and each shape's Shape Data (owner, responsible, accountable, consulted, informed, description, duration, notes). Visio's layout and styling are not copied: the steps are laid out again, and Tidy does that any time. It reads flowcharts well, and says in the preview what it left out; a drawing that is not a flowchart comes in as loose steps. Older binary files (`.vsd`) cannot be read: in Visio choose *File, Save As* and pick *Visio Drawing (.vsdx)*, then import that.
+  - *Export a drawing.* *Visio drawing* in Export writes a `.vsdx` with the swimlanes, the steps and connectors that are glued to the steps (Visio's own dynamic connector, so they should follow a step when you move it). Each step carries Responsible, Accountable, Consulted, Informed, Description, Time limit, Notes and Step ID as Shape Data. **This has not been opened in Microsoft Visio itself**, because no copy of Visio was available where it was built. It was checked by reading it back here and with an independent Visio reader (libvisio, which LibreOffice uses), and its structure follows a file saved by Visio. If Visio shows a repair message or opens it wrongly, that is a bug to report.
+  - *Editing.* There is no live link to a Visio file. To change a process that lives in Visio: import the `.vsdx`, edit it here, export a new drawing. Colours, fonts and shapes that are not part of the process do not make the trip.
 - The **report page** is one HTML file with the diagram, the RACI table, a card per role and a table of the steps. It has no scripts and loads nothing, so it can be mailed, kept in a wiki or opened anywhere. `Ctrl P` (or Print in the Export dialog) prints it, or saves it as a PDF, instead of printing the app's own buttons.
 
 **Make it yours**
@@ -139,7 +144,7 @@ If the browser blocks storage entirely (some embedded views do), the app still w
 | `src/layout.ts` | Auto-layout of steps inside lanes. |
 | `src/history.ts` | Undo and redo. |
 | `src/storage/` | One interface, four adapters: memory, browser, local folder, GitHub. |
-| `src/codecs/` | Import and export: CSV, board CSV, Mermaid, Markdown, SVG and PNG, and the report page (HTML). |
+| `src/codecs/` | Import and export: CSV (including Visio's flowchart table), board CSV, Mermaid, Markdown, SVG and PNG, the report page (HTML), and Visio drawings (`vsdx.ts`, with a small XML reader in `xml.ts`). |
 | `src/studio.tsx` | Open file, save queue, autosave, conflicts, unsaved-changes guard. |
 | `src/ui/` | Canvas, RACI table, details editor, dialogs, file list, palette. |
 | `test/unit/`, `test/e2e.py` | Tests. The e2e suite drives a real browser, saves files and validates them against the schema. |
@@ -148,4 +153,4 @@ If the browser blocks storage entirely (some embedded views do), the app still w
 
 ## Not in this version
 
-DMAIC tracking, real-time collaboration, an Excel `.xlsx` writer (CSV opens in Excel), desktop packaging, and separate layouts for the role view and the department view. See `HANDOFF.md` for the thinking on each.
+DMAIC tracking, real-time collaboration, an Excel `.xlsx` writer (CSV opens in Excel), reading old binary Visio files (`.vsd`), keeping Visio's own layout and styling on import, desktop packaging, and separate layouts for the role view and the department view. See `HANDOFF.md` for the thinking on each.
