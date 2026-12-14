@@ -17,13 +17,16 @@ export interface Command {
 
 export interface StepHit { id: string; label: string; lane?: string }
 
-function score(text: string, words: string[]): number {
+/** Every typed word has to be found. A word in the name counts for more than one only in the extra words, so a command's own name comes first. */
+function score(text: string, words: string[], extra = ''): number {
   const t = text.toLowerCase()
+  const x = extra.toLowerCase()
   let total = 0
   for (const w of words) {
     const at = t.indexOf(w)
-    if (at < 0) return -1
-    total += at === 0 || t[at - 1] === ' ' ? 2 : 1
+    if (at >= 0) total += at === 0 || t[at - 1] === ' ' ? 4 : 3
+    else if (x.includes(w)) total += 1
+    else return -1
   }
   return total
 }
@@ -35,14 +38,14 @@ export function Palette(props: { commands: Command[]; steps: StepHit[]; onStep(i
 
   const results = useMemo(() => {
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean)
-    const rank = <T,>(items: T[], text: (t: T) => string) =>
+    const rank = <T,>(items: T[], text: (t: T) => string, extra: (t: T) => string = () => '') =>
       items
-        .map((item) => ({ item, s: words.length ? score(text(item), words) : 0 }))
+        .map((item) => ({ item, s: words.length ? score(text(item), words, extra(item)) : 0 }))
         .filter((x) => x.s >= 0)
         .sort((a, b) => b.s - a.s)
         .map((x) => x.item)
-    const cmds = rank(props.commands.filter((c) => !c.disabled), (c) => `${c.label} ${c.words ?? ''}`).slice(0, words.length ? 10 : 14)
-    const steps = words.length ? rank(props.steps, (s) => `${s.label} ${s.lane ?? ''}`).slice(0, 8) : []
+    const cmds = rank(props.commands.filter((c) => !c.disabled), (c) => c.label, (c) => c.words ?? '').slice(0, words.length ? 10 : 14)
+    const steps = words.length ? rank(props.steps, (s) => s.label, (s) => s.lane ?? '').slice(0, 8) : []
     return [
       ...steps.map((s) => ({ key: `s:${s.id}`, label: s.label || 'Untitled step', sub: s.lane ? `Step in ${s.lane}` : 'Step', icon: 'file' as IconName, run: () => props.onStep(s.id) })),
       ...cmds.map((c) => ({ key: `c:${c.id}`, label: c.label, sub: c.hint, icon: c.icon ?? ('chevronRight' as IconName), run: c.run })),

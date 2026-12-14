@@ -2,10 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import sample from '../../src/sample.raci.json'
 import {
-  addLane, addLink, addRole, addStep, changeLane, deleteLane, deleteLink, deleteRole, deleteStep, duplicateStep, flowOrder,
-  integrity, lettersFor, moveLane, moveStep, nextLetters, parseProcess, regroup, reverseLink, serialize, setLaneColor,
+  addLane, addLink, addRole, addStep, changeLane, changeLanes, deleteLane, deleteLink, deleteRole, deleteStep, deleteSteps, duplicateStep, flowOrder,
+  integrity, lettersFor, moveLane, moveStep, moveSteps, nextLetters, setLetterOn, parseProcess, regroup, reverseLink, serialize, setLaneColor,
   setLetters, slug, tally, tidy, toggleLetter, uniqueId, updateLane, updateLink, updateRole, layout, NODE_H, NODE_W,
-  type ProcessFile,
+  checkProcess, copySteps, parseClip, pasteSteps, type ProcessFile,
 } from '../../src/model'
 
 const base = () => structuredClone(sample) as ProcessFile
@@ -88,6 +88,40 @@ test('moveStep writes lane and lane-relative position', () => {
   delete lanes.lanes
   const free = moveStep(lanes, 'check', { x: 10.4, y: 20.6 })
   assert.deepEqual(free.nodes.find((n) => n.id === 'check')!.position, { x: 10, y: 21 })
+})
+
+test('several steps move, change lane and are deleted as one edit', () => {
+  const f = base()
+  const L = layout(f)
+  const a = L.at.get('check')!
+  const b = L.at.get('terms')!
+  // both dropped into the bottom lane, in one go: each is read against the layout from before the drag
+  const y = L.bands[2].y + 30
+  const moved = moveSteps(f, [{ id: 'check', at: { x: a.x, y } }, { id: 'terms', at: { x: b.x, y } }])
+  assert.equal(moved.nodes.find((n) => n.id === 'check')!.lane, 'erp')
+  assert.equal(moved.nodes.find((n) => n.id === 'terms')!.lane, 'erp')
+  assert.equal(moved.nodes.find((n) => n.id === 'received')!.lane, f.nodes.find((n) => n.id === 'received')!.lane, 'steps that were not dragged stay put')
+  assert.deepEqual(moveSteps(f, [{ id: 'check', at: a }]).nodes.find((n) => n.id === 'check')!.lane, f.nodes.find((n) => n.id === 'check')!.lane)
+  const lanes = changeLanes(f, ['check', 'terms'], 'legal')
+  assert.deepEqual(lanes.nodes.filter((n) => ['check', 'terms'].includes(n.id)).map((n) => n.lane), ['legal', 'legal'])
+  const pos = lanes.nodes.filter((n) => n.lane === 'legal').map((n) => layout(lanes).at.get(n.id)!)
+  assert.ok(pos.every((p, i) => pos.every((q, j) => i === j || Math.abs(p.x - q.x) >= NODE_W || Math.abs(p.y - q.y) >= NODE_H)), 'steps moved into one lane do not sit on each other')
+  const gone = deleteSteps(f, ['check', 'terms'])
+  assert.equal(gone.nodes.length, f.nodes.length - 2)
+  assert.ok(!gone.edges.some((e) => ['check', 'terms'].includes(e.source) || ['check', 'terms'].includes(e.target)))
+  assert.deepEqual(integrity(gone), [])
+})
+
+test('a letter can be put on, or taken off, several steps at once', () => {
+  const f = base()
+  const on = setLetterOn(f, ['check', 'terms', 'received'], 'counsel', 'C', true)
+  assert.ok(lettersFor(on.nodes.find((n) => n.id === 'check')!, 'counsel').includes('C'))
+  assert.ok(lettersFor(on.nodes.find((n) => n.id === 'terms')!, 'counsel').includes('C'))
+  assert.equal(on.nodes.find((n) => n.id === 'received')!.raci, undefined, 'start steps get no RACI')
+  assert.deepEqual(setLetterOn(on, ['check', 'terms'], 'counsel', 'C', true).nodes, on.nodes)
+  const off = setLetterOn(on, ['check', 'terms'], 'counsel', 'C', false)
+  assert.ok(!lettersFor(off.nodes.find((n) => n.id === 'check')!, 'counsel').includes('C'))
+  assert.deepEqual(integrity(off), [])
 })
 
 test('addStep after a step links it and avoids overlaps', () => {
@@ -231,4 +265,104 @@ test('a looping process still lays out', () => {
   const f = base() // approved -> check closes a loop
   const L = layout({ ...f, nodes: f.nodes.map((n) => ({ ...n, position: undefined })) })
   assert.ok(L.at.get('post')!.x > L.at.get('approved')!.x)
+})
+
+const overlaps = (f: ProcessFile) => {
+  const L = layout(f)
+  const bad: string[] = []
+  for (const a of f.nodes) for (const b of f.nodes) {
+    if (a.id >= b.id || (a.lane ?? '') !== (b.lane ?? '')) continue
+    const p = L.rel.get(a.id)!, q = L.rel.get(b.id)!
+    if (Math.abs(p.x - q.x) < NODE_W && Math.abs(p.y - q.y) < NODE_H) bad.push(`${a.id}/${b.id}`)
+  }
+  return bad
+}
+
+test('steps are copied with the links among them, their roles and their lanes', () => {
+  const f = base()
+  const clip = copySteps(f, ['check', 'terms', 'approved'])!
+  assert.equal(clip.kind, 'process-raci-studio/steps')
+  assert.deepEqual(clip.nodes.map((n) => n.id).sort(), ['approved', 'check', 'terms'])
+  assert.deepEqual(clip.edges.map((e) => e.id).sort(), ['e2', 'e3', 'e5'], 'only links between the copied steps')
+  assert.deepEqual(clip.roles.map((r) => r.id).sort(), ['clerk', 'counsel', 'mgr'])
+  assert.deepEqual(clip.lanes.map((l) => l.id).sort(), ['fin', 'legal'])
+  assert.deepEqual(clip.lanes.find((l) => l.id === 'fin')!.roles, ['clerk', 'mgr'])
+  assert.ok(clip.nodes.every((n) => n.position && Number.isFinite(n.position.x)), 'positions are written out')
+  assert.equal(copySteps(f, ['nope']), null)
+  assert.equal(copySteps(f, ['nope', 'done'])!.nodes.length, 1)
+  assert.deepEqual(f, base(), 'copying changes nothing')
+})
+
+test('pasting into the same process makes new steps and links, a little to the side', () => {
+  const f = base()
+  const clip = copySteps(f, ['check', 'terms', 'approved'])!
+  const r = pasteSteps(f, clip)
+  assert.equal(r.ids.length, 3)
+  assert.ok(r.ids.every((id) => !f.nodes.some((n) => n.id === id)), 'new ids')
+  assert.equal(r.file.nodes.length, 9)
+  assert.equal(r.file.edges.length, 9)
+  assert.doesNotThrow(() => checkProcess(r.file))
+  const copyOf = (id: string) => r.file.nodes.find((n) => n.id === r.ids[['check', 'terms', 'approved'].indexOf(id)])!
+  const linked = (a: string, b: string) => r.file.edges.some((e) => e.source === copyOf(a).id && e.target === copyOf(b).id)
+  assert.ok(linked('check', 'terms') && linked('terms', 'approved') && linked('approved', 'check'), 'the links between them are kept')
+  assert.ok(!r.file.edges.some((e) => r.ids.includes(e.source) !== r.ids.includes(e.target)), 'and none leads out to the originals')
+  assert.deepEqual(copyOf('check').raci, f.nodes.find((n) => n.id === 'check')!.raci)
+  assert.equal(copyOf('check').label, 'Check invoice')
+  assert.equal(copyOf('terms').lane, 'legal')
+  assert.deepEqual(r.addedRoles, [])
+  assert.deepEqual(r.addedLanes, [])
+  assert.deepEqual(overlaps(r.file), [])
+  const again = pasteSteps(r.file, clip)
+  assert.equal(again.file.nodes.length, 12)
+  assert.deepEqual(overlaps(again.file), [], 'a second paste does not stack on the first')
+  assert.deepEqual(f, base(), 'the process pasted into is not changed in place')
+})
+
+test('pasting into another process matches roles and lanes by name and adds what is missing', () => {
+  const other: ProcessFile = {
+    schemaVersion: 1, id: 'other', name: 'Other',
+    roles: [{ id: 'ap-clerk', name: 'ap clerk' }],
+    lanes: [{ id: 'money', name: 'FINANCE' }],
+    nodes: [{ id: 'check', type: 'task', label: 'Something else', lane: 'money' }],
+    edges: [],
+  }
+  const r = pasteSteps(other, copySteps(base(), ['check', 'terms'])!)
+  assert.deepEqual(r.addedRoles.sort(), ['Counsel', 'Manager'])
+  assert.deepEqual(r.addedLanes, ['Counsel'])
+  assert.doesNotThrow(() => checkProcess(r.file))
+  const check = r.file.nodes.find((n) => n.id === r.ids[0])!
+  assert.notEqual(check.id, 'check', 'an id that is taken gets another')
+  assert.equal(r.file.nodes.find((n) => n.id === 'check')!.label, 'Something else')
+  assert.equal(check.lane, 'money', 'Finance is the lane that is already there')
+  assert.deepEqual(check.raci!.R, ['ap-clerk'], 'AP Clerk is the role that is already there')
+  const terms = r.file.nodes.find((n) => n.id === 'terms')!
+  assert.equal(terms.lane, 'legal')
+  assert.deepEqual(r.file.lanes!.map((l) => l.name), ['FINANCE', 'Counsel'])
+  assert.deepEqual(r.file.lanes![1].roles, ['counsel'], 'a new lane keeps its roles, under the ids they have here')
+  assert.equal(r.file.edges.length, 1)
+  assert.deepEqual(overlaps(r.file), [])
+})
+
+test('a process without lanes takes pasted steps without lanes', () => {
+  const plain: ProcessFile = { schemaVersion: 1, id: 'plain', roles: [], nodes: [], edges: [] }
+  const r = pasteSteps(plain, copySteps(base(), ['check', 'terms'])!)
+  assert.equal(r.file.lanes, undefined)
+  assert.deepEqual(r.addedLanes, [])
+  assert.ok(r.file.nodes.every((n) => n.lane === undefined))
+  assert.deepEqual(r.addedRoles.sort(), ['AP Clerk', 'Counsel', 'Manager'])
+  assert.doesNotThrow(() => checkProcess(r.file))
+})
+
+test('a clip is read from text, and anything else is refused', () => {
+  const clip = copySteps(base(), ['check', 'terms'])!
+  assert.deepEqual(parseClip(JSON.stringify(clip)), clip)
+  assert.deepEqual(parseClip(`\n  ${JSON.stringify(clip, null, 2)}\n`), clip)
+  for (const text of ['', 'hello', '{}', '[]', '{"kind":"process-raci-studio/steps"}', JSON.stringify(base()), '{"nope', JSON.stringify({ ...clip, version: 2 }), JSON.stringify({ ...clip, nodes: [] })]) {
+    assert.equal(parseClip(text), null, text.slice(0, 40))
+  }
+  assert.equal(parseClip(JSON.stringify({ ...clip, nodes: [{ ...clip.nodes[0], type: 'blob' }] })), null, 'a step of an unknown kind')
+  assert.equal(parseClip(JSON.stringify({ ...clip, roles: [] })), null, 'a role that is not in the clip')
+  assert.equal(parseClip(JSON.stringify({ ...clip, edges: [{ id: 'e9', source: 'check', target: 'ghost' }] })), null, 'a link to a step that is not in the clip')
+  assert.equal(parseClip(JSON.stringify({ ...clip, nodes: [clip.nodes[0], clip.nodes[0]] })), null, 'the same step twice')
+  assert.equal(parseClip('x'.repeat(2_000_001)), null)
 })

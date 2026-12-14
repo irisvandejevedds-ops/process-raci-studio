@@ -27,11 +27,15 @@ Open <http://localhost:8000> in Chrome or Edge. The first visit opens a sample i
 - Drag a step to move it; drop it into another lane to hand it to that lane.
 - Drag from the dots on a step's edge to another step to link them. Let go over empty space to create a new step there. Double-click empty space to add one.
 - Link labels and conditions ("Yes", "amount over 1000"), reverse a link, straight, curved or stepped lines.
+- Several steps at once: Shift-click or Ctrl-click to add or remove one, or hold Shift and draw a box. Move them together, give them all a lane, delete them, or set who is involved in all of them in one go.
+- Right-click a step, a link, several steps or empty space for a menu of what can be done there (rename, add the next step, change the kind, move to a lane, copy, paste, delete, add a step right where you clicked).
+- Copy, cut and paste steps (`Ctrl C`, `Ctrl X`, `Ctrl V`) with the links among them, inside a process, into another one or into another browser tab. Roles and lanes are matched by name and added when the other process lacks them. `Ctrl D` duplicates one step or a whole selection.
 - Keyboard walking: arrow keys follow the links, `N` adds the next step, `Enter` renames.
 - Tidy lays everything out again (undoable). Optional snap-to-grid and mini-map.
 
 **RACI**
 - A table beside the diagram. Click a cell to cycle through the letters, or select it and type R, A, C or I.
+- With several steps selected the side panel shows one set of R A C I buttons for all of them. A letter that only some have is shown dashed; a click puts it on all, another takes it off all.
 - Click a role's name to highlight where it takes part. Filter the table by step or by "problems only".
 - Roles and lanes are edited in one dialog: add, rename, reorder, remove (with a warning about what it touches), build lanes from roles or departments.
 
@@ -47,8 +51,9 @@ Open <http://localhost:8000> in Chrome or Edge. The first visit opens a sample i
 - Command palette (`Ctrl K`) to jump to a step or run any command.
 
 **Move data in and out**
-- Import: process JSON, a RACI table as CSV, a Mermaid flowchart (including lanes written as `subgraph`), or a Markdown note. Paste text or drop a file. You can open it as a new process or merge it into the one you have open.
-- Export: JSON, Markdown, Mermaid, RACI table CSV (opens in Excel), a task-board CSV for monday and similar tools (one row per step, the lane as its group, Responsible as the owner, a *Depends on* column from the links, plus status, time limit and notes), SVG and PNG pictures.
+- Import: process JSON, a RACI table as CSV, a Mermaid flowchart (including lanes written as `subgraph`), or a Markdown note. Paste text, choose a file, drop a file anywhere on the window, or press `Ctrl V` on the diagram with a table copied from Excel and Import opens with it. You can open it as a new process or merge it into the one you have open.
+- Export: JSON, a report page, Markdown, Mermaid, RACI table CSV (opens in Excel), a task-board CSV for monday and similar tools (one row per step, the lane as its group, Responsible as the owner, a *Depends on* column from the links, plus status, time limit and notes), SVG and PNG pictures.
+- The **report page** is one HTML file with the diagram, the RACI table, a card per role and a table of the steps. It has no scripts and loads nothing, so it can be mailed, kept in a wiki or opened anywhere. `Ctrl P` (or Print in the Export dialog) prints it, or saves it as a PDF, instead of printing the app's own buttons.
 
 **Make it yours**
 - Light, dark or follow the device; six accent colours; comfortable or compact spacing; larger text.
@@ -63,9 +68,13 @@ Open <http://localhost:8000> in Chrome or Edge. The first visit opens a sample i
 | `Ctrl S` / `Ctrl Shift S` | Save (commit on GitHub) / Save as |
 | `Ctrl Z` / `Ctrl Shift Z` | Undo / redo |
 | `Ctrl K` or `/` | Find a step or run a command |
+| `Ctrl P` | Print the process, or save it as a PDF |
 | `N` | Add a step after the selected one |
 | `Enter` or `F2` | Rename the selected step |
-| `Ctrl D` | Duplicate the selected step |
+| `Ctrl D` | Duplicate the selected step, or all the selected steps |
+| `Ctrl C` `Ctrl X` `Ctrl V` | Copy, cut and paste the selected steps |
+| `Shift` click, or `Shift` and drag a box | Select several steps |
+| Right-click | A menu for what is under the pointer |
 | `Delete` | Delete the selected step or link |
 | `←` `→` / `↑` `↓` | Follow the links / go to the previous or next step |
 | `F` | Fit the diagram in the window |
@@ -112,7 +121,7 @@ Connect from the welcome screen or the file list, with the repository (`owner/na
 | This browser, GitHub, import and export | yes | yes |
 | A folder on this computer | yes | no (the browser has no API for it) |
 
-If the browser blocks storage entirely (some embedded views do), the app still works for the visit, says so, and shows the status as *Kept in this tab only*; use Export to keep your work.
+If the browser blocks storage entirely (some embedded views do), the app still works for the visit, says so, and shows the status as *Kept in this tab only*; use Export to keep your work. Inside another page (a preview, an embed) downloads and printing are often blocked too; Export then offers Copy so the text can be pasted into a file.
 
 ## Layout of the code
 
@@ -123,7 +132,7 @@ If the browser blocks storage entirely (some embedded views do), the app still w
 | `src/layout.ts` | Auto-layout of steps inside lanes. |
 | `src/history.ts` | Undo and redo. |
 | `src/storage/` | One interface, four adapters: memory, browser, local folder, GitHub. |
-| `src/codecs/` | Import and export: CSV, board CSV, Mermaid, Markdown, SVG and PNG. |
+| `src/codecs/` | Import and export: CSV, board CSV, Mermaid, Markdown, SVG and PNG, and the report page (HTML). |
 | `src/studio.tsx` | Open file, save queue, autosave, conflicts, unsaved-changes guard. |
 | `src/ui/` | Canvas, RACI table, details editor, dialogs, file list, palette. |
 | `test/unit/`, `test/e2e.py` | Tests. The e2e suite drives a real browser, saves files and validates them against the schema. |

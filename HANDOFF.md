@@ -4,11 +4,11 @@ Context for whoever works on this next. For what the app does and how to run it,
 
 ## Status (2026-12-14)
 
-**v1 is built and passes its tests.** One JSON file per process, edited as a swimlane diagram beside a RACI table. Files live in the browser, in a folder on the computer (Chrome/Edge), or in a GitHub repository. Import and export cover CSV, Mermaid, Markdown, SVG/PNG and a task-board CSV.
+**v1 is built and passes its tests.** One JSON file per process, edited as a swimlane diagram beside a RACI table. Files live in the browser, in a folder on the computer (Chrome/Edge), or in a GitHub repository. Import and export cover CSV, Mermaid, Markdown, SVG/PNG, a task-board CSV and a printable report page. Several steps can be selected, moved, edited and copied together; right-click menus and copy/paste work on the diagram.
 
 The user asked for a finished, working v1 with quality-of-life features, customisability, options and attention to UX, built without asking questions, and will give feedback on the finished product. Everything below that is not in v1 is a decision for after that feedback.
 
-- Tests: `npm test` (typecheck + 50 unit tests) and `python3 test/e2e.py` (about 365 browser checks in 15 sections: core, connect, matrix, import/export, settings, shortcuts, files, folder, GitHub with a fake API, roles and lanes, details panel, phone, accessibility, dark, blocked storage). Saved files are validated against the schema inside the e2e run.
+- Tests: `npm test` (typecheck + 64 unit tests) and `python3 test/e2e.py` (about 535 browser checks in 21 sections: core, connect, matrix, importexport, settings, shortcuts, files, folder, github (with a fake API), setup (roles and lanes), details, a11y, dark, phone, blocked, embedded, multiselect, contextmenu, report, clipboard, drop). Saved files are validated against the schema inside the e2e run.
 - The published prototype artifact is private: https://claude.ai/artifact/KZbFs8GujrDQXvrLTby4rA. It is republished from `dist/` at the end of a working session.
 - `dist/` is not committed. `npm run build` makes it.
 
@@ -22,13 +22,21 @@ The user asked for a finished, working v1 with quality-of-life features, customi
 - Problems are rules, each switchable in Settings (`src/validate.ts`). Reference integrity (unique ids, references that exist) is checked on every load and import, and a file that fails is refused with the reason rather than half-loaded.
 - Undo is a whole-document history in `src/history.ts`; edits to the same thing within 900 ms merge into one step.
 - Dialogs are native `<dialog>`; toasts are popovers so they sit above an open dialog.
+- Selection belongs to the app, not React Flow: `Canvas.tsx` ignores React Flow's own multi-select (`multiSelectionKeyCode={null}`) and reports Shift/Ctrl clicks and the Shift-drag box itself, so one `group` list drives the panel, the menus and the keyboard.
+- Copy, cut and paste use the browser's native `copy`/`cut`/`paste` events with a JSON clip on the system clipboard (`kind: "process-raci-studio/steps"`, `copySteps`/`pasteSteps`/`parseClip` in `src/model.ts`). That needs no permission prompt and works between tabs; the app also remembers the last clip in memory for the menu and palette Paste. Roles and lanes in a clip are matched by name; a process without lanes gets lane-less steps.
+- The report page is a codec (`src/codecs/report.ts`): plain HTML with inline CSS, a CSP that allows nothing, no scripts. `printHtml` in `src/ui/kit.tsx` prints it through a hidden iframe and hands the keyboard focus back afterwards.
+- Pasting text that Import can read (a table from Excel, Mermaid, a process file) onto the diagram opens Import with it; dropping a file anywhere on the window does the same and keeps the browser from leaving the app.
+- Command palette ranking: a word in a command's name beats a word only in its extra search words (`words`), so "paste" finds Paste before Import.
 
 ## Gotchas found while building (worth knowing)
 
 - In recent Chromium `Element.scrollIntoView()` returns a Promise. A React effect whose arrow function returns it is treated as a clean-up and crashes the app. Effects use block bodies.
 - React `autoFocus` is lost inside a closed `<dialog>`. Dialogs focus the element marked `data-autofocus` after `showModal()`.
 - Selecting a node focuses the node itself; Enter or Escape in the name field hands focus back to it so the arrow-key walking keeps working.
-- The e2e suite drives the built `dist/` in Chromium. `CHROME=/path/to/chromium python3 test/e2e.py core phone` runs named sections. `DIST=` and `SHOTS=` override the folder served and the screenshot folder.
+- The e2e suite drives the built `dist/` in Chromium. `CHROME=/path/to/chromium python3 test/e2e.py core phone` runs named sections. `DIST=` and `SHOTS=` override the folder served and the screenshot folder. Do not rebuild `dist/` while it runs.
+- In the e2e helpers `app.doc()` reads the JSON tab and goes back to RACI, which moves the keyboard focus and cannot run while a modal dialog is open; check focus before calling it. A section can set `section.app_kwargs = dict(scheme="dark", mobile=True, init="…")` to change how its browser is made.
+- Right-click menus: the menu header is upper-cased by CSS, so tests compare text case-insensitively. A step that was just duplicated sits over its links, so a test that right-clicks a link must undo the copy first.
+- Printing: the hidden iframe takes the keyboard focus when it prints, which silently disabled every shortcut afterwards until `printHtml` learned to blur it and restore the previous focus.
 
 ## Known limits
 
@@ -47,8 +55,10 @@ The user asked for a finished, working v1 with quality-of-life features, customi
 ## Ideas that fit the architecture
 
 - Process folders as projects: a list of related processes with a shared role list.
-- A read-only share view (the diagram and table without editing), useful for stakeholders.
-- Per-role "my steps" export (a list of everything one role is Responsible for).
+- A live read-only share view. The report page covers the printed or mailed case; a hosted view would need somewhere to keep it.
+- A per-role "my steps" export as its own file. The report page already has a card per role.
+- Sub-processes: a step that points at another process file.
+- A step colour or tag (the file already allows `metadata` on every step).
 - Excel writer for the RACI table with colour-coded cells.
 - Diff view between two versions of a file (the serialiser keeps a stable key order so git diffs are already clean).
 

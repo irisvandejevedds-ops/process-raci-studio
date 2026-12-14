@@ -1,10 +1,11 @@
 // Details of the selected step or link.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { STEP_TYPES, addLink, changeLane, deleteLink, lettersFor, reverseLink, setStepType, toggleLetter, updateLink, updateStep, type Link, type ProcessFile, type Step } from '../model'
+import { STEP_TYPES, addLink, changeLane, changeLanes, deleteLink, lettersFor, reverseLink, setLetterOn, setStepType, toggleLetter, updateLink, updateStep, type Link, type ProcessFile, type Step } from '../model'
 import type { Issue } from '../validate'
 import type { Selection } from './Canvas'
 import { Icon } from './icons'
 import { LETTER_NAMES, LETTER_ORDER } from './Matrix'
+import { plural } from './kit'
 
 interface Common {
   file: ProcessFile
@@ -51,6 +52,79 @@ export function Editor(props: Common & Focus & {
         <li>Drag from a dot on the edge of a step to another step to link them</li>
         <li>Let go over empty space to link to a new step</li>
       </ul>
+    </div>
+  )
+}
+
+/** Several steps selected together: what can be done to all of them. */
+export function GroupEditor(props: {
+  file: ProcessFile
+  ids: string[]
+  onEdit(fn: (f: ProcessFile) => ProcessFile, key?: string): void
+  onPick(id: string): void
+  onDelete(): void
+  onClear(): void
+}) {
+  const { file } = props
+  const steps = props.ids.map((id) => file.nodes.find((n) => n.id === id)).filter((s): s is Step => !!s)
+  const laneName = (s: Step) => file.lanes?.find((l) => l.id === s.lane)?.name
+  const eligible = steps.filter((s) => s.type !== 'start' && s.type !== 'end')
+  const shared = steps.every((s) => s.lane === steps[0]?.lane) ? steps[0]?.lane ?? '' : '__mixed'
+  return (
+    <div className="editor group" aria-label="Selected steps">
+      <div className="editor-head">
+        <b>{plural(steps.length, 'step')} selected</b>
+        <span className="spacer" />
+        <button className="btn small" onClick={props.onClear}>Deselect</button>
+        <button className="icon-btn danger" title={`Delete these ${steps.length} steps (Delete)`} aria-label={`Delete ${steps.length} steps`} onClick={props.onDelete}><Icon name="trash" /></button>
+      </div>
+      <ul className="group-list" aria-label="Selected steps">
+        {steps.map((s) => (
+          <li key={s.id}>
+            <button className="link" onClick={() => props.onPick(s.id)} title="Work on this step alone">{s.label || 'Untitled step'}</button>
+            {laneName(s) && <span className="muted"> · {laneName(s)}</span>}
+          </li>
+        ))}
+      </ul>
+      {!!file.lanes?.length && (
+        <label className="field">
+          <span>Move them all to lane</span>
+          <select id="f-group-lane" value={shared} onChange={(e) => e.target.value !== '__mixed' && props.onEdit((f) => changeLanes(f, props.ids, e.target.value || undefined))}>
+            {shared === '__mixed' && <option value="__mixed" disabled>Several lanes</option>}
+            {file.lanes.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            <option value="">No lane</option>
+          </select>
+        </label>
+      )}
+      {eligible.length > 0 && (
+        <fieldset>
+          <legend>Who is involved, on all of them</legend>
+          {file.roles.length === 0 && <p className="hint">There are no roles yet.</p>}
+          {file.roles.map((r) => (
+            <div className="raci-row" key={r.id}>
+              <span className="role-name">{r.name}</span>
+              <span className="letters" role="group" aria-label={r.name}>
+                {LETTER_ORDER.map((l) => {
+                  const count = eligible.filter((s) => lettersFor(s, r.id).includes(l)).length
+                  const all = count === eligible.length
+                  return (
+                    <button
+                      key={l}
+                      className={`toggle ${l}`}
+                      aria-pressed={all ? true : count ? 'mixed' : false}
+                      aria-label={`${r.name} ${LETTER_NAMES[l]}`}
+                      title={count && !all ? `${LETTER_NAMES[l]} on ${count} of ${eligible.length}. Click to set it on all.` : `${LETTER_NAMES[l]}, on all of them or none`}
+                      onClick={() => props.onEdit((f) => setLetterOn(f, props.ids, r.id, l, !all), `group-raci:${r.id}:${l}`)}
+                    >{l}</button>
+                  )
+                })}
+              </span>
+            </div>
+          ))}
+          {eligible.length < steps.length && <p className="hint">Start and end steps are left out.</p>}
+        </fieldset>
+      )}
+      <p className="hint">Drag any of them to move them all together. Shift-click a step to add it or take it out. Esc to deselect.</p>
     </div>
   )
 }

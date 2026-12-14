@@ -7,6 +7,7 @@ import { toBoardCsv } from '../../src/codecs/board'
 import { fromMermaid, mermaidIds, parseMermaid, toMermaid } from '../../src/codecs/mermaid'
 import { fromMarkdown, markdownTables, toMarkdown } from '../../src/codecs/markdown'
 import { toSvg, wrap } from '../../src/codecs/svg'
+import { toReport } from '../../src/codecs/report'
 import { detectFormat, exportText, importText, mergeCsv } from '../../src/codecs'
 
 const base = () => structuredClone(sample) as ProcessFile
@@ -67,6 +68,39 @@ test('unreadable RACI cells are reported but do not stop the import', () => {
   const r = fromRaciCsv('Step,Ann,Ben\nOne,R,A\nTwo,perhaps,R\nThree,A,R', 'x')
   assert.ok(r.warnings.some((w) => /Row 3, Ann/.test(w)))
   assert.equal(r.file.nodes.length, 3)
+})
+
+test('a table with a column per letter and names in the cells becomes roles', () => {
+  const csv = [
+    'Step,Responsible,Accountable,Consulted,Informed',
+    'Raise request,Requester,Manager,,Finance',
+    'Approve,Manager,Director,"Legal, Finance",Requester',
+    'Pay,finance,Director,n/a,Requester; Manager',
+    'Blank row,,,,',
+  ].join('\n')
+  const { file, warnings } = fromRaciCsv(csv, 'x')
+  assert.deepEqual(file.roles.map((r) => r.name), ['Requester', 'Manager', 'Finance', 'Director', 'Legal'])
+  const id = (name: string) => file.roles.find((r) => r.name === name)!.id
+  assert.deepEqual(file.nodes[0].raci, { R: [id('Requester')], A: [id('Manager')], I: [id('Finance')] })
+  assert.deepEqual(file.nodes[1].raci, { R: [id('Manager')], A: [id('Director')], C: [id('Finance'), id('Legal')], I: [id('Requester')] })
+  // names match without regard to case, and "n/a" is nobody
+  assert.deepEqual(file.nodes[2].raci, { R: [id('Finance')], A: [id('Director')], I: [id('Requester'), id('Manager')] })
+  assert.equal(file.nodes[3].raci, undefined)
+  assert.equal(file.nodes[0].metadata, undefined, 'the columns are not kept as extra fields')
+  assert.ok(warnings.some((w) => /“Responsible”, “Accountable”, “Consulted” and “Informed” columns hold names: 5 roles/.test(w)))
+  assert.ok(!warnings.some((w) => /extra fields/.test(w)))
+})
+
+test('a column called Responsible that holds R, A, C, I marks is still a role', () => {
+  const { file } = fromRaciCsv('Step,Responsible,Ann\nOne,R,A\nTwo,A,R', 'x')
+  assert.deepEqual(file.roles.map((r) => r.name), ['Responsible', 'Ann'])
+})
+
+test('names from a list table are matched to the roles of an open process', () => {
+  const f = base()
+  const out = mergeCsv(f, 'Step,Responsible,Accountable\nCheck invoice,AP Clerk,Controller')
+  assert.deepEqual(out.file.nodes.find((n) => n.id === 'check')!.raci, { R: ['clerk'], A: [out.file.roles.find((r) => r.name === 'Controller')!.id] })
+  assert.ok(out.warnings.some((w) => /Added the role "Controller"/.test(w)))
 })
 
 test('lane, type and id columns are understood', () => {
@@ -280,4 +314,50 @@ test('formats are detected and imported', () => {
 test('every export format produces something', () => {
   const f = tidy(base())
   for (const id of ['json', 'markdown', 'mermaid', 'csv', 'board', 'svg'] as const) assert.ok(exportText(f, id).text.length > 50, id)
+})
+
+test('the report page holds the diagram, who does what, each role and the step details', () => {
+  const f = base()
+  const { text } = toReport(f, { date: '2026-12-14' })
+  assert.match(text, /^<!doctype html>/)
+  assert.ok(text.includes(`<title>${f.name}</title>`))
+  assert.ok(text.includes('exported 2026-12-14'))
+  assert.equal((text.match(/<svg /g) ?? []).length, 1, 'one diagram')
+  for (const r of f.roles) assert.ok(text.includes(r.name), r.name)
+  for (const n of f.nodes) assert.ok(text.includes(n.label), n.label)
+  // a row for each step that carries RACI, plus the heading row
+  const table = /<table aria-label="Who is involved[\s\S]*?<\/table>/.exec(text)![0]
+  const withRaci = f.nodes.filter((n) => n.type === 'task' || n.raci).length
+  assert.equal((table.match(/<tr>/g) ?? []).length, withRaci + 1)
+  assert.ok(table.includes('class="l R"') && table.includes('class="l A"'))
+  assert.ok(text.includes('<h2>By role</h2>') && text.includes('<h2>Steps</h2>'))
+  assert.ok(text.includes('Responsible') && text.includes('Accountable'))
+})
+
+test('the report has no scripts, loads nothing and escapes what people typed', () => {
+  const f = updateStep(base(), 'check', (n) => ({ ...n, label: '<script>alert(1)</script> & "quoted"', notes: 'line one\nline <b>two</b>' }))
+  const { text } = toReport({ ...f, name: 'A <b>bold</b> name', description: 'Why & how' })
+  assert.ok(!/<script/i.test(text))
+  assert.ok(text.includes('&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;quoted&quot;'))
+  assert.ok(text.includes('A &lt;b&gt;bold&lt;/b&gt; name'))
+  assert.ok(text.includes('line one<br>line &lt;b&gt;two&lt;/b&gt;'))
+  assert.ok(text.includes('Why &amp; how'))
+  assert.match(text, /Content-Security-Policy" content="default-src 'none'/)
+  assert.ok(!/(src|href)=["']https?:/i.test(text), 'nothing is loaded from the web')
+})
+
+test('report sections can be left out, and an empty process still makes a page', () => {
+  const f = base()
+  const lean = toReport(f, { byRole: false, details: false }).text
+  assert.ok(!lean.includes('<h2>By role</h2>') && !lean.includes('<h2>Steps</h2>'))
+  assert.ok(lean.includes('<h2>Process map</h2>') && lean.includes('<h2>Who does what</h2>'))
+  const empty = toReport({ schemaVersion: 1, id: 'empty', roles: [], nodes: [], edges: [] }).text
+  assert.ok(empty.includes('<title>empty</title>') && empty.includes('No steps yet.') && empty.includes('No roles or assignments yet.'))
+  assert.ok(!empty.includes('<svg'))
+})
+
+test('the report is one of the export formats, and a role with no steps says so', () => {
+  const f = { ...base(), roles: [...base().roles, { id: 'idle', name: 'Idle role' }] }
+  const viaIndex = exportText(f, 'report').text
+  assert.ok(viaIndex.includes('Idle role') && viaIndex.includes('Not involved in any step.'))
 })

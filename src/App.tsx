@@ -1,21 +1,22 @@
 // The window: toolbar, file list, diagram, side panel, and the dialogs they open.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
+import { exportText, importText } from './codecs'
 import { bandAt } from './layout'
 import {
-  NODE_H, addLink, addStep, deleteLink, deleteStep, duplicateStep, flowOrder, layout, moveStep, tidy,
-  type Point, type ProcessFile,
+  NODE_H, STEP_TYPES, addLink, addStep, changeLane, changeLanes, copySteps, deleteLink, deleteStep, deleteSteps, duplicateStep, flowOrder, layout, moveStep, moveSteps, parseClip, pasteSteps, reverseLink, setStepType, tidy,
+  type Point, type ProcessFile, type StepClip,
 } from './model'
 import { SettingsProvider, useSettings } from './settings'
 import { sampleFile } from './templates'
 import { statusText, useStudio } from './studio'
 import { byStep, validate, type Issue } from './validate'
-import { Canvas, type CanvasApi, type Selection } from './ui/Canvas'
+import { Canvas, type CanvasApi, type ContextTarget, type Selection } from './ui/Canvas'
 import { HelpDialog, InfoDialog, NewDialog, SettingsDialog } from './ui/Dialogs'
-import { Editor } from './ui/Editor'
+import { Editor, GroupEditor } from './ui/Editor'
 import { Explorer } from './ui/Explorer'
 import { Icon } from './ui/icons'
-import { KitProvider, Menu, useKit, useWide, type MenuItem } from './ui/kit'
+import { ContextMenu, KitProvider, Menu, plural, printHtml, today, useKit, useWide, type MenuItem } from './ui/kit'
 import { Matrix } from './ui/Matrix'
 import { Palette, type Command } from './ui/Palette'
 import { JsonPanel, Problems } from './ui/Panels'
@@ -28,7 +29,7 @@ import { savedConnections } from './storage/github'
 type Tab = 'matrix' | 'details' | 'problems' | 'json'
 type Dlg =
   | { kind: 'new'; folder?: string }
-  | { kind: 'import' }
+  | { kind: 'import'; file?: File; text?: string }
   | { kind: 'export' }
   | { kind: 'github'; prefill?: SavedConnection }
   | { kind: 'setup'; tab?: 'roles' | 'lanes' }
@@ -36,6 +37,16 @@ type Dlg =
   | { kind: 'info' }
   | { kind: 'help' }
   | { kind: 'palette' }
+
+/** Text that Import can make a process of (and not just any words). */
+const importable = (text: string) => {
+  if (!text.trim() || text.length > 1_000_000) return false
+  try {
+    return importText(text).file.nodes.length > 0
+  } catch {
+    return false
+  }
+}
 
 const TABS: [Tab, string][] = [['matrix', 'RACI'], ['details', 'Details'], ['problems', 'Problems'], ['json', 'JSON']]
 
@@ -53,11 +64,20 @@ function Shell() {
   const wide = useWide(860)
   const canvas = useRef<CanvasApi>(null)
   const [selection, setSelection] = useState<Selection>(null)
+  // steps selected together (two or more); the primary `selection` is always one of them
+  const [group, setGroup] = useState<string[]>([])
   const [tab, setTab] = useState<Tab>('matrix')
   const [focusRole, setFocusRole] = useState<string>()
   // one-shot request to put the cursor in the name field of a step or link ("step:id" / "link:id")
   const [focusReq, setFocusReq] = useState<string | null>(null)
   const [dialog, setDialog] = useState<Dlg | null>(null)
+  // the right-click menu, where it was opened and what it holds
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; label: string; items: MenuItem[] } | null>(null)
+  // a file being dragged over the window, so it can say where it will go
+  const [dropping, setDropping] = useState(false)
+  // the last steps copied or cut here, for Paste in this process or another one
+  const [clip, setClip] = useState<StepClip | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
 
   const file = s.file
   const issues = useMemo<Issue[]>(() => (s.open ? validate(file, settings.rules) : []), [s.open, file, settings.rules])
@@ -75,6 +95,7 @@ function Shell() {
   // a different process: forget what was selected
   useEffect(() => {
     setSelection(null)
+    setGroup([])
     setFocusRole(undefined)
     setTab((t) => (t === 'details' ? 'matrix' : t))
   }, [docKey, s.open])
@@ -89,6 +110,13 @@ function Shell() {
     if (selection?.kind === 'link' && !file.edges.some((e) => e.id === selection.id)) setSelection(null)
     if (focusRole && !file.roles.some((r) => r.id === focusRole)) setFocusRole(undefined)
   }, [file, selection, focusRole])
+  // a group only lives while its steps exist and the main selection is one of them
+  useEffect(() => {
+    if (!group.length) return
+    const alive = group.filter((id) => file.nodes.some((n) => n.id === id))
+    if (alive.length !== group.length) setGroup(alive.length >= 2 ? alive : [])
+    else if (!(selection?.kind === 'step' && group.includes(selection.id))) setGroup([])
+  }, [file, selection, group])
 
   const showPanel = useCallback((next: Tab) => {
     setTab(next)
@@ -99,9 +127,29 @@ function Shell() {
 
   const select = (sel: Selection) => {
     setSelection(sel)
+    setGroup([])
     if (sel) showPanel('details')
     else setTab((t) => (t === 'details' ? 'matrix' : t))
   }
+  /** The steps picked with a box or with Shift/Ctrl-click. One step is an ordinary selection; none clears it. */
+  const pickGroup = (ids: string[]) => {
+    setGroup(ids.length >= 2 ? ids : [])
+    setSelection(ids.length ? { kind: 'step', id: ids[ids.length - 1] } : null)
+    if (ids.length) showPanel('details')
+    else setTab((t) => (t === 'details' ? 'matrix' : t))
+  }
+  const toggleStep = (id: string) => {
+    const now = group.length >= 2 ? group : selectedStep ? [selectedStep] : []
+    pickGroup(now.includes(id) ? now.filter((x) => x !== id) : [...now, id])
+  }
+  const removeGroup = () => {
+    const ids = group
+    s.edit((x) => deleteSteps(x, ids))
+    kit.toast(`Deleted ${plural(ids.length, 'step')}`, 'info', { label: 'Undo', run: s.undo })
+    setSelection(null)
+    setGroup([])
+  }
+  const moveMany = (moves: { id: string; at: Point }[]) => s.edit((f) => moveSteps(f, moves))
   const askName = (sel: NonNullable<Selection>) => setFocusReq(`${sel.kind}:${sel.id}`)
   const backToDiagram = (sel: NonNullable<Selection>) => {
     if (sel.kind === 'step') canvas.current?.focusStep(sel.id)
@@ -119,10 +167,10 @@ function Shell() {
     setTimeout(() => canvas.current?.reveal(made.id), 80)
   }
 
-  const create = (source: string | undefined, at: Point) => {
+  const create = (source: string | undefined, at: Point, type = 'task') => {
     const f = s.getFile()
     const band = bandAt(layout(f), at.y + NODE_H / 2)
-    const made = addStep(f, { after: source, lane: band?.id })
+    const made = addStep(f, { type, after: source, lane: band?.id })
     s.edit(() => moveStep(made.file, made.id, at))
     setSelection({ kind: 'step', id: made.id })
     showPanel('details')
@@ -163,9 +211,160 @@ function Shell() {
     askName({ kind: 'step', id: made.id })
   }
 
+  // ---- copy, cut and paste ----
+
+  /** The steps the keyboard acts on: the group, or the one selected step. */
+  const picked = () => (group.length >= 2 ? group : selectedStep ? [selectedStep] : [])
+  /** Remembers the steps here and hands them to the system clipboard (through the copy event when there is one). */
+  const copyNow = (ids: string[], via?: DataTransfer | null, say = true) => {
+    const made = copySteps(s.getFile(), ids)
+    if (!made) return false
+    const text = JSON.stringify(made)
+    setClip(made)
+    if (via) via.setData('text/plain', text)
+    else void navigator.clipboard?.writeText(text).catch(() => undefined)
+    if (say) kit.toast(`Copied ${plural(made.nodes.length, 'step')}. Paste with Ctrl V, here or in another process.`, 'info')
+    return true
+  }
+  const cutNow = (ids: string[], via?: DataTransfer | null) => {
+    if (!copyNow(ids, via, false)) return
+    s.edit((x) => deleteSteps(x, ids))
+    setSelection(null)
+    setGroup([])
+    kit.toast(`Cut ${plural(ids.length, 'step')}. Paste with Ctrl V.`, 'info', { label: 'Undo', run: s.undo })
+  }
+  const pasteNow = (c: StepClip | null = clip) => {
+    if (!c || !s.open) return
+    const made = pasteSteps(s.getFile(), c)
+    s.edit(() => made.file)
+    pickGroup(made.ids)
+    setTimeout(() => canvas.current?.reveal(made.ids[0]), 80)
+    const said = (what: string, names: string[]) => (names.length ? [`${names.length === 1 ? `the ${what}` : `${names.length} ${what}s`} ${names.map((n) => `“${n}”`).join(', ')}`] : [])
+    const added = [...said('lane', made.addedLanes), ...said('role', made.addedRoles)]
+    kit.toast(`Pasted ${plural(made.ids.length, 'step')}.${added.length ? ` Added ${added.join(' and ')}.` : ''}`, 'success', { label: 'Undo', run: s.undo })
+  }
+  /** Copy, cut and paste as the browser reports them: the system clipboard is how steps travel between tabs. */
+  const clipboardEvent = (kind: 'copy' | 'cut' | 'paste', e: ClipboardEvent) => {
+    if (!s.open || typing(e.target) || document.querySelector('dialog[open]')) return
+    if (kind === 'paste') {
+      const text = e.clipboardData?.getData('text/plain') ?? ''
+      const c = parseClip(text)
+      e.preventDefault()
+      if (c) pasteNow(c)
+      // a RACI table from Excel, a Mermaid diagram, a process file: Import knows what to do with those
+      else if (importable(text)) setDialog({ kind: 'import', text })
+      else kit.toast(text.trim() ? 'That is not a set of steps copied from this app.' : 'Nothing to paste yet. Select some steps and press Ctrl C first.', 'info')
+      return
+    }
+    // copying words from the page (the JSON, a notice) is left to the browser
+    if (window.getSelection()?.toString()) return
+    const ids = picked()
+    if (!ids.length) return
+    e.preventDefault()
+    if (kind === 'copy') copyNow(ids, e.clipboardData)
+    else cutNow(ids, e.clipboardData)
+  }
+  const duplicateGroup = (ids: string[]) => {
+    const c = copySteps(s.getFile(), ids)
+    if (c) pasteNow(c)
+  }
+
+  /** The menu for a right click: on a step (or several), a link, or empty space. */
+  const openMenu = (target: ContextTarget, at: { x: number; y: number }) => {
+    const f = s.getFile()
+    const typeName: Record<string, string> = { task: 'Task', decision: 'Decision', start: 'Start', end: 'End' }
+    const lanes = f.lanes ?? []
+    let label = 'Menu'
+    let items: MenuItem[] = []
+    if (target.kind === 'step') {
+      const inGroup = group.length >= 2 && group.includes(target.id)
+      const step = f.nodes.find((n) => n.id === target.id)
+      if (!step) return
+      if (inGroup) {
+        // several selected: what can be done to all of them
+        label = `${group.length} steps`
+        items = [
+          { header: `${plural(group.length, 'step')} selected` },
+          ...(lanes.length ? [{ header: 'Move them to lane' } as MenuItem, ...lanes.map((l): MenuItem => ({ label: l.name, onSelect: () => edit((x) => changeLanes(x, group, l.id)) }))] : []),
+          ...(lanes.length ? ['sep' as const] : []),
+          { label: `Duplicate ${plural(group.length, 'step')}`, icon: 'copy', hint: 'Ctrl+D', onSelect: () => duplicateGroup(group) },
+          { label: `Copy ${plural(group.length, 'step')}`, hint: 'Ctrl+C', onSelect: () => void copyNow(group) },
+          { label: `Cut ${plural(group.length, 'step')}`, hint: 'Ctrl+X', onSelect: () => cutNow(group) },
+          'sep',
+          { label: 'Deselect', onSelect: () => select(null) },
+          { label: `Delete ${plural(group.length, 'step')}`, icon: 'trash', hint: 'Del', danger: true, onSelect: removeGroup },
+        ]
+      } else {
+        const sel = { kind: 'step' as const, id: target.id }
+        if (!(selection?.kind === 'step' && selection.id === target.id)) select(sel)
+        label = step.label || 'Step'
+        items = [
+          { header: step.label || 'Untitled step' },
+          { label: 'Rename', icon: 'edit', hint: 'Enter', onSelect: () => (showPanel('details'), askName(sel)) },
+          { label: 'Add the next step', icon: 'plus', hint: 'N', disabled: step.type === 'end', onSelect: () => addAfter(step.id) },
+          { label: 'Duplicate', icon: 'copy', hint: 'Ctrl+D', onSelect: () => duplicate(step.id) },
+          { label: 'Copy', hint: 'Ctrl+C', onSelect: () => void copyNow([step.id]) },
+          { label: 'Cut', hint: 'Ctrl+X', onSelect: () => cutNow([step.id]) },
+          'sep',
+          { header: 'Change type' },
+          ...STEP_TYPES.map((t): MenuItem => ({ label: typeName[t], checked: step.type === t, onSelect: () => edit((x) => setStepType(x, step.id, t)) })),
+          ...(lanes.length
+            ? [
+                'sep' as const,
+                { header: 'Move to lane' } as MenuItem,
+                ...lanes.map((l): MenuItem => ({ label: l.name, checked: step.lane === l.id, onSelect: () => edit((x) => changeLane(x, step.id, l.id)) })),
+              ]
+            : []),
+          'sep',
+          { label: 'Delete', icon: 'trash', hint: 'Del', danger: true, onSelect: () => remove(sel) },
+        ]
+      }
+    } else if (target.kind === 'link') {
+      const link = f.edges.find((e) => e.id === target.id)
+      if (!link) return
+      const sel = { kind: 'link' as const, id: link.id }
+      if (!(selection?.kind === 'link' && selection.id === link.id)) select(sel)
+      const name = (id: string) => f.nodes.find((n) => n.id === id)?.label || id
+      label = 'Link'
+      items = [
+        { header: `${name(link.source)} → ${name(link.target)}` },
+        { label: 'Edit the label', icon: 'edit', hint: 'Enter', onSelect: () => (showPanel('details'), askName(sel)) },
+        { label: 'Reverse the direction', icon: 'swap', onSelect: () => edit((x) => reverseLink(x, link.id)) },
+        'sep',
+        { label: 'Delete the link', icon: 'trash', hint: 'Del', danger: true, onSelect: () => remove(sel) },
+      ]
+    } else {
+      label = 'Diagram'
+      items = [
+        { label: 'Add a task here', icon: 'plus', onSelect: () => create(undefined, target.at) },
+        { label: 'Add a decision here', icon: 'plus', onSelect: () => create(undefined, target.at, 'decision') },
+        { label: 'Add a start here', icon: 'plus', onSelect: () => create(undefined, target.at, 'start') },
+        { label: 'Add an end here', icon: 'plus', onSelect: () => create(undefined, target.at, 'end') },
+        'sep',
+        { label: clip ? `Paste ${plural(clip.nodes.length, 'step')}` : 'Paste', icon: 'copy', hint: 'Ctrl+V', disabled: !clip, onSelect: () => pasteNow() },
+        { label: 'Tidy the layout', icon: 'sparkles', onSelect: doTidy },
+        { label: 'Fit the diagram in the window', icon: 'fit', hint: 'F', onSelect: () => canvas.current?.fit() },
+      ]
+    }
+    setMenu({ at, label, items })
+  }
+
   const doTidy = () => {
     s.edit(tidy)
     setTimeout(() => canvas.current?.fit(), 60)
+  }
+
+  const printReport = async () => {
+    if (!s.open) return
+    let inside = false
+    try {
+      inside = window.self !== window.top
+    } catch {
+      inside = true
+    }
+    if (inside) kit.toast('This page is open inside another page, which often blocks printing. If nothing opens, export the Report page and print it from there.', 'info')
+    const ok = await printHtml(exportText(s.getFile(), 'report', { report: { date: today() } }).text)
+    if (!ok) kit.toast('The browser would not print from here. Export the Report page and print it from there.', 'error')
   }
   const edit = (fn: (f: ProcessFile) => ProcessFile, key?: string) => s.edit(fn, key)
   const walk = (dir: 'left' | 'right' | 'up' | 'down') => {
@@ -177,6 +376,7 @@ function Shell() {
     else if (dir === 'left') next = f.edges.find((e) => e.target === selectedStep)?.source
     else next = order[order.findIndex((n) => n.id === selectedStep) + (dir === 'down' ? 1 : -1)]?.id
     if (!next) return
+    setGroup([])
     setSelection({ kind: 'step', id: next })
     canvas.current?.reveal(next)
   }
@@ -196,6 +396,10 @@ function Shell() {
     { id: 'save', label: 'Save', hint: 'Ctrl S', icon: 'save', disabled: !open, words: 'commit', run: () => void s.save() },
     { id: 'saveas', label: 'Save as…', hint: 'Ctrl Shift S', icon: 'save', disabled: !open, words: 'rename copy', run: () => void s.saveAs() },
     { id: 'export', label: 'Export…', icon: 'download', disabled: !open, words: 'svg png picture mermaid markdown csv excel monday board download', run: () => setDialog({ kind: 'export' }) },
+    { id: 'copy', label: 'Copy the selected steps', hint: 'Ctrl C', icon: 'copy', disabled: !open || !picked().length, words: 'clipboard duplicate', run: () => void copyNow(picked()) },
+    { id: 'cut', label: 'Cut the selected steps', hint: 'Ctrl X', disabled: !open || !picked().length, words: 'clipboard move', run: () => cutNow(picked()) },
+    { id: 'paste', label: clip ? `Paste ${plural(clip.nodes.length, 'step')}` : 'Paste steps', hint: 'Ctrl V', icon: 'copy', disabled: !open || !clip, words: 'clipboard', run: () => pasteNow() },
+    { id: 'print', label: 'Print or save as PDF…', hint: 'Ctrl P', icon: 'print', disabled: !open, words: 'report paper pdf share', run: () => void printReport() },
     { id: 'undo', label: 'Undo', hint: 'Ctrl Z', icon: 'undo', disabled: !s.canUndo, run: s.undo },
     { id: 'redo', label: 'Redo', hint: 'Ctrl Shift Z', icon: 'redo', disabled: !s.canRedo, run: s.redo },
     { id: 'add-task', label: 'Add a task', hint: 'N', icon: 'plus', disabled: !open, words: 'step', run: () => addAfter() },
@@ -242,6 +446,12 @@ function Shell() {
       if (!inDialog) setDialog({ kind: 'palette' })
       return
     }
+    if (mod && k === 'p' && open && !inDialog && !e.shiftKey && !e.altKey) {
+      // the page's own printout is the app's buttons; what people want on paper is the process
+      e.preventDefault()
+      void printReport()
+      return
+    }
     if (inDialog) return
     if (mod && (k === 'z' || k === 'y')) {
       // the app keeps its own history, so the browser's per-field undo stays out of the way
@@ -254,7 +464,8 @@ function Shell() {
     if (typing(e.target) || e.altKey) return
     if (mod && k === 'd' && selectedStep) {
       e.preventDefault()
-      duplicate(selectedStep)
+      if (group.length >= 2) duplicateGroup(group)
+      else duplicate(selectedStep)
       return
     }
     if (mod) return
@@ -269,10 +480,13 @@ function Shell() {
     else if (k === 'f' && !inMatrixCell) (e.preventDefault(), canvas.current?.fit())
     else if (k === 'b' && !inMatrixCell) (e.preventDefault(), toggleFiles())
     else if (k === 'm' && !inMatrixCell) (e.preventDefault(), set({ panel: !panelOn }))
-    else if ((e.key === 'Enter' || e.key === 'F2') && selection && !(e.target as HTMLElement | null)?.closest?.('button, a, summary')) {
+    else if ((e.key === 'Enter' || e.key === 'F2') && selection && group.length < 2 && !(e.target as HTMLElement | null)?.closest?.('button, a, summary')) {
       e.preventDefault()
       showPanel('details')
       askName(selection)
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection && group.length >= 2 && !inMatrixCell) {
+      e.preventDefault()
+      removeGroup()
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection && !inMatrixCell) {
       e.preventDefault()
       remove(selection)
@@ -286,6 +500,65 @@ function Shell() {
     const on = (e: KeyboardEvent) => keys.current(e)
     window.addEventListener('keydown', on)
     return () => window.removeEventListener('keydown', on)
+  }, [])
+  // A file dropped anywhere on the window goes to Import. Without this the browser would leave the app to show the file.
+  const dropped = useRef((_: File[]) => {})
+  dropped.current = (files) => {
+    if (document.querySelector('dialog[open]')) return
+    setDialog({ kind: 'import', file: files[0] })
+    if (files.length > 1) kit.toast('Only the first file was opened. Drop the others one at a time.', 'info')
+  }
+  useEffect(() => {
+    let depth = 0
+    const files = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')
+    const enter = (e: DragEvent) => {
+      if (!files(e)) return
+      e.preventDefault()
+      depth++
+      if (!document.querySelector('dialog[open]')) setDropping(true)
+    }
+    const over = (e: DragEvent) => {
+      if (!files(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    }
+    const leave = (e: DragEvent) => {
+      if (!files(e)) return
+      depth = Math.max(0, depth - 1)
+      if (!depth) setDropping(false)
+    }
+    const drop = (e: DragEvent) => {
+      if (!files(e)) return
+      e.preventDefault()
+      depth = 0
+      setDropping(false)
+      const list = Array.from(e.dataTransfer?.files ?? [])
+      if (list.length) dropped.current(list)
+    }
+    const end = () => ((depth = 0), setDropping(false))
+    window.addEventListener('dragenter', enter)
+    window.addEventListener('dragover', over)
+    window.addEventListener('dragleave', leave)
+    window.addEventListener('drop', drop)
+    window.addEventListener('dragend', end)
+    return () => {
+      window.removeEventListener('dragenter', enter)
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('dragleave', leave)
+      window.removeEventListener('drop', drop)
+      window.removeEventListener('dragend', end)
+    }
+  }, [])
+
+  const clipEvents = useRef(clipboardEvent)
+  clipEvents.current = clipboardEvent
+  useEffect(() => {
+    const on = (kind: 'copy' | 'cut' | 'paste') => (e: ClipboardEvent) => clipEvents.current(kind, e)
+    const handlers = { copy: on('copy'), cut: on('cut'), paste: on('paste') }
+    for (const [k, h] of Object.entries(handlers)) document.addEventListener(k, h as EventListener)
+    return () => {
+      for (const [k, h] of Object.entries(handlers)) document.removeEventListener(k, h as EventListener)
+    }
   }, [])
 
   // ---- pieces ----
@@ -357,7 +630,17 @@ function Shell() {
             onSetup={() => setDialog({ kind: 'setup', tab: 'roles' })}
           />
         )}
-        {tab === 'details' && (
+        {tab === 'details' && group.length >= 2 && (
+          <GroupEditor
+            file={file}
+            ids={group}
+            onEdit={edit}
+            onPick={(id) => select({ kind: 'step', id })}
+            onDelete={removeGroup}
+            onClear={() => select(null)}
+          />
+        )}
+        {tab === 'details' && group.length < 2 && (
           <Editor
             file={file}
             selection={selection}
@@ -417,16 +700,16 @@ function Shell() {
             <button className="icon-btn" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={!s.canRedo} onClick={s.redo}><Icon name="redo" /></button>
             <span className="sep" />
             <Menu label="Add a step" icon="plus" text="Add step" items={addItems} className="btn hide-narrow" caret />
-            <button className="btn hide-narrow" onClick={doTidy} title="Lay the diagram out again"><Icon name="sparkles" size={16} /><span>Tidy</span></button>
+            <button className="btn hide-narrow" onClick={doTidy} title="Tidy: lay the diagram out again"><Icon name="sparkles" size={16} /><span className="lbl">Tidy</span></button>
             <button className="icon-btn hide-narrow" aria-label="Fit the diagram in the window" title="Fit to window (F)" onClick={() => canvas.current?.fit()}><Icon name="fit" /></button>
             <span className="sep hide-narrow" />
             <button className={`btn problems-btn${problemCount ? ' has' : ''}`} onClick={() => showPanel('problems')} title="Show problems">
               <Icon name={problemCount ? 'alert' : 'check'} size={16} /><span className="hide-narrow">{problemCount ? `${problemCount} to check` : 'All clear'}</span>
               <span className="show-narrow-inline">{problemCount || ''}</span>
             </button>
-            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'setup' })}><Icon name="users" size={16} /><span>Roles and lanes</span></button>
-            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'import' })}><Icon name="upload" size={16} /><span>Import</span></button>
-            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'export' })}><Icon name="download" size={16} /><span>Export</span></button>
+            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'setup' })} title="Roles and lanes"><Icon name="users" size={16} /><span className="lbl">Roles and lanes</span></button>
+            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'import' })} title="Import a table, a Mermaid diagram or a process file"><Icon name="upload" size={16} /><span className="lbl">Import</span></button>
+            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'export' })} title="Export a picture, a table, a board file or the process"><Icon name="download" size={16} /><span className="lbl">Export</span></button>
             <button className="btn primary" disabled={s.readOnly || (!s.dirty && !s.isNew)} onClick={() => void s.save()} title="Save (Ctrl+S)"><Icon name="save" size={16} /><span>{s.adapter?.autosave ? 'Save' : 'Commit'}</span></button>
           </>
         )}
@@ -462,13 +745,18 @@ function Shell() {
                   file={file}
                   docKey={docKey}
                   selection={selection}
+                  group={group}
                   issues={issuesByStep}
                   roleNames={roleNames}
                   focusRole={focusRole}
                   settings={settings}
                   wide={wide}
                   onSelect={select}
+                  onToggle={toggleStep}
+                  onGroup={pickGroup}
                   onMove={(id, at) => s.edit((f) => moveStep(f, id, at))}
+                  onMoveMany={moveMany}
+                  onContext={openMenu}
                   onConnect={connect}
                   onCreate={create}
                   onAddAfter={(id) => addAfter(id)}
@@ -511,10 +799,22 @@ function Shell() {
         </main>
       </div>
 
+      {menu && <ContextMenu at={menu.at} label={menu.label} items={menu.items} onClose={closeMenu} />}
+      {dropping && (
+        <div className="drop-hint" aria-hidden="true">
+          <div>
+            <Icon name="upload" size={28} />
+            <b>Drop a file to import it</b>
+            <span>A process (.raci.json), a RACI table (.csv), a Mermaid diagram (.mmd) or a Markdown note (.md)</span>
+          </div>
+        </div>
+      )}
       {dialog?.kind === 'new' && <NewDialog folder={dialog.folder} onCreate={(t, name, folder) => void s.newProcess(t, name, folder)} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'import' && (
         <ImportDialog
           open={open ? file : undefined}
+          file={dialog.file}
+          text={dialog.text}
           onNew={(f, hint) => s.adopt(f, hint)}
           onMerge={(next) => edit(() => next)}
           onClose={() => setDialog(null)}

@@ -44,6 +44,89 @@ export type MenuItem =
   | { header: string }
   | 'sep'
 
+function MenuItems(props: { items: MenuItem[]; close(): void }) {
+  return (
+    <>
+      {props.items.map((it, i) =>
+        it === 'sep' ? <hr key={i} />
+        : 'header' in it ? <div key={i} className="menu-head">{it.header}</div>
+        : (
+          <button key={i} role="menuitem" className={`menu-item${it.danger ? ' danger' : ''}`} disabled={it.disabled} onClick={() => (props.close(), it.onSelect())}>
+            <span className="menu-icon">{it.checked ? <Icon name="check" size={16} /> : it.icon ? <Icon name={it.icon} size={16} /> : null}</span>
+            <span className="menu-label">{it.label}</span>
+            {it.hint && <kbd>{it.hint}</kbd>}
+          </button>
+        ),
+      )}
+    </>
+  )
+}
+
+/** Arrow keys, Home and End move between the enabled items of a menu. */
+function walkMenu(e: React.KeyboardEvent, list: HTMLElement | null) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+  e.preventDefault()
+  const items = [...(list?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
+  if (!items.length) return
+  const at = items.indexOf(document.activeElement as HTMLButtonElement)
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+  items[next]?.focus()
+}
+
+/** A menu that opens where the pointer is (a right click), and closes on Escape, a click elsewhere or a choice. */
+export function ContextMenu(props: { at: { x: number; y: number }; items: MenuItem[]; label: string; onClose(): void }) {
+  const list = useRef<HTMLDivElement>(null)
+  const chose = useRef(false)
+  const [pos, setPos] = useState({ left: props.at.x, top: props.at.y })
+  const { onClose } = props
+  useLayoutEffect(() => {
+    const el = list.current
+    if (!el) return
+    setPos({
+      left: Math.max(8, Math.min(props.at.x, window.innerWidth - el.offsetWidth - 8)),
+      top: Math.max(8, Math.min(props.at.y, window.innerHeight - el.offsetHeight - 8)),
+    })
+  }, [props.at.x, props.at.y, props.items.length])
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    const away = (e: Event) => {
+      if (!list.current?.contains(e.target as Node)) onClose()
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      onClose()
+    }
+    document.addEventListener('pointerdown', away, true)
+    document.addEventListener('keydown', key, true)
+    window.addEventListener('resize', onClose)
+    window.addEventListener('blur', onClose)
+    list.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+    return () => {
+      document.removeEventListener('pointerdown', away, true)
+      document.removeEventListener('keydown', key, true)
+      window.removeEventListener('resize', onClose)
+      window.removeEventListener('blur', onClose)
+      // going back where the keyboard was, unless a choice has taken it somewhere on purpose
+      if (!chose.current && before && document.contains(before)) before.focus({ preventScroll: true })
+    }
+  }, [onClose])
+  return (
+    <div
+      ref={list}
+      className="menu context-menu"
+      role="menu"
+      aria-label={props.label}
+      style={{ left: pos.left, top: pos.top, maxHeight: window.innerHeight - 16 }}
+      onKeyDown={(e) => walkMenu(e, list.current)}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <MenuItems items={props.items} close={() => ((chose.current = true), onClose())} />
+    </div>
+  )
+}
+
 export function Menu(props: { label: string; icon?: IconName; text?: string; items: MenuItem[]; align?: 'start' | 'end'; className?: string; caret?: boolean; title?: string }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ top: number; left?: number; right?: number; max: number }>({ top: 0, max: 400 })
@@ -76,13 +159,7 @@ export function Menu(props: { label: string; icon?: IconName; text?: string; ite
       document.removeEventListener('keydown', key)
     }
   }, [open])
-  const move = (e: React.KeyboardEvent) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
-    e.preventDefault()
-    const items = [...(list.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
-    const at = items.indexOf(document.activeElement as HTMLButtonElement)
-    items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus()
-  }
+  const move = (e: React.KeyboardEvent) => walkMenu(e, list.current)
   return (
     <>
       <button ref={btn} className={props.className ?? (props.text ? 'btn' : 'icon-btn')} aria-label={props.label} title={props.title ?? props.label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -92,17 +169,7 @@ export function Menu(props: { label: string; icon?: IconName; text?: string; ite
       </button>
       {open && (
         <div ref={list} className="menu" role="menu" style={{ top: pos.top, left: pos.left, right: pos.right, maxHeight: pos.max }} onKeyDown={move}>
-          {props.items.map((it, i) =>
-            it === 'sep' ? <hr key={i} />
-            : 'header' in it ? <div key={i} className="menu-head">{it.header}</div>
-            : (
-              <button key={i} role="menuitem" className={`menu-item${it.danger ? ' danger' : ''}`} disabled={it.disabled} onClick={() => (setOpen(false), it.onSelect())}>
-                <span className="menu-icon">{it.checked ? <Icon name="check" size={16} /> : it.icon ? <Icon name={it.icon} size={16} /> : null}</span>
-                <span className="menu-label">{it.label}</span>
-                {it.hint && <kbd>{it.hint}</kbd>}
-              </button>
-            ),
-          )}
+          <MenuItems items={props.items} close={() => setOpen(false)} />
         </div>
       )}
     </>
@@ -143,7 +210,8 @@ export function KitProvider({ children }: { children: ReactNode }) {
   }, [toasts])
   const toast = useCallback<Kit['toast']>((text, kind = 'info', action) => {
     const id = next.current++
-    setToasts((t) => [...t.slice(-3), { id, text, kind, action }])
+    // the same message again replaces the first instead of piling up beside it
+    setToasts((t) => [...t.filter((x) => x.text !== text).slice(-3), { id, text, kind, action }])
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' || action ? 8000 : 4000)
   }, [])
   const confirm = useCallback<Kit['confirm']>((o) => new Promise((res) => setAsk({ o, done: res })), [])
@@ -274,6 +342,41 @@ export function download(name: string, data: string | Blob, mime = 'text/plain')
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 2000)
 }
+
+/** Prints a page of HTML through a hidden frame, so what comes out is that page and not the app's own screen. False when the browser would not. */
+export function printHtml(html: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const frame = document.createElement('iframe')
+    frame.setAttribute('aria-hidden', 'true')
+    frame.tabIndex = -1
+    frame.title = 'Page to print'
+    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden'
+    const before = document.activeElement as HTMLElement | null
+    const remove = () => frame.remove()
+    frame.onload = () => {
+      try {
+        const w = frame.contentWindow!
+        w.addEventListener('afterprint', () => setTimeout(remove, 1500), { once: true })
+        setTimeout(remove, 120_000)
+        w.focus() // some browsers print the page that has the focus
+        w.print()
+        resolve(true)
+      } catch {
+        resolve(false)
+        remove()
+      } finally {
+        // printing is over (it blocks until the preview closes), so the keyboard goes back to where it was
+        frame.blur()
+        if (before && document.contains(before)) before.focus({ preventScroll: true })
+      }
+    }
+    frame.srcdoc = html
+    document.body.appendChild(frame)
+  })
+}
+
+/** Today's date as 2026-12-14, in the reader's own time zone. */
+export const today = () => new Date().toLocaleDateString('sv-SE')
 
 /** "1 step", "2 steps". */
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`

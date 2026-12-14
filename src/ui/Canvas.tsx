@@ -11,6 +11,9 @@ import type { Settings } from '../settings'
 
 export type Selection = { kind: 'step'; id: string } | { kind: 'link'; id: string } | null
 
+/** What a right click landed on. For empty space, `at` is where a new step would go (the canvas position of its top-left corner). */
+export type ContextTarget = { kind: 'step'; id: string } | { kind: 'link'; id: string } | { kind: 'pane'; at: Point }
+
 export interface CanvasApi {
   fit(): void
   center(id: string): void
@@ -25,13 +28,22 @@ export interface CanvasProps {
   /** changes when a different process is opened, so the view is fitted again */
   docKey: string
   selection: Selection
+  /** steps selected together (two or more), one of them being `selection` */
+  group: string[]
   issues: Map<string, string[]>
   roleNames: Map<string, string>
   focusRole?: string
   settings: Pick<Settings, 'edgeStyle' | 'snap' | 'minimap' | 'nodeDetail'>
   wide: boolean
   onSelect(sel: Selection): void
+  /** Shift or Ctrl click: add the step to the selection, or take it out */
+  onToggle(id: string): void
+  /** a box drawn with Shift held: the steps inside it */
+  onGroup(ids: string[]): void
   onMove(id: string, at: Point): void
+  onMoveMany(moves: { id: string; at: Point }[]): void
+  /** a right click (or the menu key) on a step, a link or empty space, with the screen position for the menu */
+  onContext(target: ContextTarget, screen: { x: number; y: number }): void
   onConnect(source: string, target: string): void
   /** a new step: after `source` when given, placed at the canvas position `at` */
   onCreate(source: string | undefined, at: Point): void
@@ -48,6 +60,8 @@ interface StepData extends Record<string, unknown> {
   label: string
   kind: string
   active: boolean
+  /** one of several steps selected together */
+  grouped: boolean
   dim: boolean
   issue?: string
   letters?: string
@@ -59,7 +73,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
   const actions = useContext(Actions)
   const diamond = data.kind === 'decision'
   return (
-    <div className={`step ${data.kind.startsWith('x-') ? 'custom' : data.kind}${data.active ? ' active' : ''}${data.issue ? ' warn' : ''}${data.dim ? ' dim' : ''}`} title={data.tip}>
+    <div className={`step ${data.kind.startsWith('x-') ? 'custom' : data.kind}${data.active ? ' active' : ''}${data.grouped ? ' grouped' : ''}${data.issue ? ' warn' : ''}${data.dim ? ' dim' : ''}`} title={data.tip}>
       {diamond && (
         <svg className="shape" viewBox="0 0 136 58" preserveAspectRatio="none" aria-hidden="true">
           <polygon points="68,1.5 134.5,29 68,56.5 1.5,29" />
@@ -101,7 +115,8 @@ function describe(step: Step, roles: Map<string, string>): { detail?: string; ti
 function flowGraph(props: CanvasProps, dropLane: number | undefined) {
   const { file, selection, issues, roleNames, focusRole, settings } = props
   const L = layout(file)
-  const selectedStep = selection?.kind === 'step' ? selection.id : undefined
+  const together = props.group.length >= 2
+  const selectedStep = selection?.kind === 'step' && !together ? selection.id : undefined
   const lanes: Node[] = L.bands.map((b, i) => ({
     id: `lane:${b.id ?? ''}`,
     type: 'lane',
@@ -123,6 +138,7 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
       label: s.label,
       kind: s.type,
       active: s.id === selectedStep,
+      grouped: together && props.group.includes(s.id),
       dim: !!focusRole && !mine.length,
       issue: issues.get(s.id)?.join('. '),
       letters: mine.length ? mine.join('') : undefined,
@@ -135,7 +151,7 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
       position: L.at.get(s.id)!,
       width: NODE_W,
       height: NODE_H,
-      selected: data.active,
+      selected: data.active || data.grouped,
       ariaLabel: `${s.label || 'Untitled step'}, ${s.type}`,
       data,
     }
@@ -172,7 +188,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
   const graph = useMemo(
     () => flowGraph(props, dropLane),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [file, props.selection, props.issues, props.roleNames, props.focusRole, settings.edgeStyle, settings.nodeDetail, dropLane],
+    [file, props.selection, props.group, props.issues, props.roleNames, props.focusRole, settings.edgeStyle, settings.nodeDetail, dropLane],
   )
   const [nodes, setNodes, onNodesChange] = useNodesState(graph.nodes)
   useEffect(() => {
@@ -192,7 +208,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
     }
     const fit = Math.min((w - 32) / Math.max(graph.L.width, 1), (h - 32) / Math.max(graph.L.height, 1))
     // fit everything when that is still readable; otherwise show the start at a readable size and let the person pan
-    if (fit >= 0.8) flow.fitView({ padding: 0.06, maxZoom: 1.1 })
+    if (fit >= 0.62) flow.fitView({ padding: 0.06, maxZoom: 1.1 })
     else flow.setViewport({ x: 16, y: Math.max(16, (h - graph.L.height * 0.8) / 2), zoom: 0.8 })
   }, [flow, wide, graph.L.height, graph.L.width])
 
@@ -235,9 +251,17 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
     }
   }, [flow, graph.L])
 
+  // Selection is the app's to decide. React Flow only reports it for the keyboard (Enter or Space on a focused step), so a
+  // click with Shift or Ctrl held, or a box being drawn, is read from the pointer instead and not from its selection changes.
+  const modifier = useRef(false)
+  const drawing = useRef<Record<string, boolean> | null>(null)
   const changes = (list: NodeChange[]) => {
     onNodesChange(list)
-    for (const c of list) if (c.type === 'select' && c.selected && !c.id.startsWith('lane:')) props.onSelect({ kind: 'step', id: c.id })
+    for (const c of list) {
+      if (c.type !== 'select' || c.id.startsWith('lane:')) continue
+      if (drawing.current) drawing.current[c.id] = c.selected
+      else if (c.selected && !modifier.current) props.onSelect({ kind: 'step', id: c.id })
+    }
   }
 
   const drop: OnConnectEnd = (event, state) => {
@@ -259,7 +283,11 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
       <div
         className={`canvas${connecting ? ' connecting' : ''}`}
         ref={box}
+        onPointerDownCapture={(e) => {
+          modifier.current = e.shiftKey || e.ctrlKey || e.metaKey
+        }}
         onKeyDownCapture={(e) => {
+          modifier.current = false
           // arrow keys are for walking through the process (handled by the app), not for nudging a step
           if (e.key.startsWith('Arrow') && (e.target as HTMLElement).closest?.('.react-flow__node')) e.stopPropagation()
         }}
@@ -274,8 +302,26 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
           edges={graph.edges}
           nodeTypes={nodeTypes}
           onNodesChange={changes}
-          onNodeClick={(_, n) => n.type === 'step' && props.onSelect({ kind: 'step', id: n.id })}
+          onNodeClick={(e, n) => {
+            if (n.type !== 'step') return
+            if (e.shiftKey || e.ctrlKey || e.metaKey) props.onToggle(n.id)
+            else props.onSelect({ kind: 'step', id: n.id })
+          }}
           onNodeDoubleClick={(_, n) => n.type === 'step' && props.onEditRequest({ kind: 'step', id: n.id })}
+          onNodeContextMenu={(e, n) => {
+            if (n.type !== 'step') return
+            e.preventDefault()
+            props.onContext({ kind: 'step', id: n.id }, { x: e.clientX, y: e.clientY })
+          }}
+          onEdgeContextMenu={(e, edge) => {
+            e.preventDefault()
+            props.onContext({ kind: 'link', id: edge.id }, { x: e.clientX, y: e.clientY })
+          }}
+          onPaneContextMenu={(e) => {
+            e.preventDefault()
+            const at = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY })
+            props.onContext({ kind: 'pane', at: { x: at.x - NODE_W / 2, y: at.y - NODE_H / 2 } }, { x: e.clientX, y: e.clientY })
+          }}
           onEdgeClick={(_, e) => props.onSelect({ kind: 'link', id: e.id })}
           onEdgeDoubleClick={(_, e) => props.onEditRequest({ kind: 'link', id: e.id })}
           onPaneClick={() => props.onSelect(null)}
@@ -283,9 +329,19 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
             const band = bandAt(graph.L, n.position.y + NODE_H / 2)
             setDropLane(band?.index)
           }}
-          onNodeDragStop={(_, n) => {
+          onNodeDragStop={(_, n, dragged) => {
             setDropLane(undefined)
-            props.onMove(n.id, n.position)
+            const steps = dragged.filter((d) => d.type === 'step')
+            if (steps.length > 1) props.onMoveMany(steps.map((d) => ({ id: d.id, at: d.position })))
+            else props.onMove(n.id, n.position)
+          }}
+          onSelectionStart={() => {
+            drawing.current = {}
+          }}
+          onSelectionEnd={() => {
+            const picked = Object.entries(drawing.current ?? {}).filter(([, on]) => on).map(([id]) => id)
+            drawing.current = null
+            props.onGroup(picked)
           }}
           onInit={start}
           onConnect={(c: Connection) => c.source && c.target && props.onConnect(c.source, c.target)}
@@ -298,6 +354,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
           snapGrid={[8, 8]}
           zoomOnDoubleClick={false}
           deleteKeyCode={null}
+          multiSelectionKeyCode={null}
           selectNodesOnDrag={false}
           nodeDragThreshold={4}
           minZoom={0.25}

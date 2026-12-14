@@ -5,13 +5,14 @@ import { toBoardCsv, type BoardOptions } from './board'
 import { fromRaciCsv, mergeTable, parseCsv, readTable, toRaciCsv, type ImportResult, type RaciCsvOptions } from './csv'
 import { fromMarkdown, toMarkdown, type MarkdownOptions } from './markdown'
 import { fromMermaid, toMermaid } from './mermaid'
+import { toReport, type ReportOptions } from './report'
 import { toSvg, type SvgOptions } from './svg'
 
 export type { ImportResult } from './csv'
 export { markdownTables } from './markdown'
 
 export type ImportFormat = 'json' | 'markdown' | 'mermaid' | 'csv'
-export type ExportFormat = 'json' | 'markdown' | 'mermaid' | 'csv' | 'board' | 'svg' | 'png'
+export type ExportFormat = 'json' | 'report' | 'markdown' | 'mermaid' | 'csv' | 'board' | 'svg' | 'png'
 
 export const IMPORT_FORMATS: { id: ImportFormat; label: string; hint: string }[] = [
   { id: 'json', label: 'Process file (.raci.json)', hint: 'Exactly what this app saves' },
@@ -32,6 +33,7 @@ export interface ExportInfo {
 
 export const EXPORT_FORMATS: ExportInfo[] = [
   { id: 'json', label: 'Process file', ext: '.raci.json', mime: 'application/json', description: 'The complete process. Open it again here, keep it in git.', loses: 'Nothing is lost.' },
+  { id: 'report', label: 'Report page', ext: '.html', mime: 'text/html', description: 'The diagram, who does what and the step details as one page anyone can open, print or save as a PDF.', loses: 'The ability to open it here again. It is a page for reading.' },
   { id: 'markdown', label: 'Markdown note', ext: '.md', mime: 'text/markdown', description: 'A note with the diagram, RACI table and step details. For GitHub, Obsidian and wikis.', loses: 'Nothing when the hidden extras comment is kept.' },
   { id: 'mermaid', label: 'Mermaid flowchart', ext: '.mmd', mime: 'text/plain', description: 'The diagram as text that GitHub, Notion and Obsidian can draw.', loses: 'Roles, RACI, details and layout.' },
   { id: 'csv', label: 'RACI table', ext: '.csv', mime: 'text/csv', description: 'Steps by roles, for Excel or Google Sheets. Edit it there and import it back.', loses: 'Links and layout.' },
@@ -40,12 +42,13 @@ export const EXPORT_FORMATS: ExportInfo[] = [
   { id: 'png', label: 'Diagram picture (PNG)', ext: '.png', mime: 'image/png', description: 'The same picture as a PNG.', loses: 'The RACI matrix.' },
 ]
 
-export interface ExportOptions { markdown?: MarkdownOptions; csv?: RaciCsvOptions; board?: BoardOptions; svg?: SvgOptions }
+export interface ExportOptions { markdown?: MarkdownOptions; csv?: RaciCsvOptions; board?: BoardOptions; svg?: SvgOptions; report?: ReportOptions }
 
 /** Text for the formats that are text (everything except PNG). */
 export function exportText(file: ProcessFile, format: Exclude<ExportFormat, 'png'>, opts: ExportOptions = {}): { text: string; warnings: string[] } {
   switch (format) {
     case 'json': return { text: serialize(file), warnings: [] }
+    case 'report': return toReport(file, opts.report)
     case 'markdown': return toMarkdown(file, opts.markdown)
     case 'mermaid': return toMermaid(file)
     case 'csv': return toRaciCsv(file, opts.csv)

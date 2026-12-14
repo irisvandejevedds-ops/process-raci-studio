@@ -11,7 +11,7 @@ import { parseRepo, savedConnections, type GitHubConfig, type SavedConnection } 
 import { describeError } from '../storage/types'
 import { Switch, Seg } from './Dialogs'
 import { Icon } from './icons'
-import { Dialog, copyText, download, plural, useKit } from './kit'
+import { Dialog, copyText, download, plural, printHtml, today, useKit } from './kit'
 
 // ---- import ----
 
@@ -19,12 +19,16 @@ type Preview = { ok: true; result: ImportResult & { format: ImportFormat }; merg
 
 export function ImportDialog(props: {
   open?: ProcessFile
+  /** a file that was dropped on the window: read it as soon as the dialog opens */
+  file?: File
+  /** text that was pasted onto the diagram */
+  text?: string
   onNew(file: ProcessFile, hint: string): Promise<boolean>
   onMerge(next: ProcessFile): void
   onClose(): void
 }) {
   const kit = useKit()
-  const [text, setText] = useState('')
+  const [text, setText] = useState(props.text ?? '')
   const [name, setName] = useState('')
   const [format, setFormat] = useState<ImportFormat | 'auto'>('auto')
   const [mode, setMode] = useState<'new' | 'merge'>('new')
@@ -53,6 +57,12 @@ export function ImportDialog(props: {
     setName(f.name)
     setFormat('auto')
   }
+
+  useEffect(() => {
+    if (props.file) void read(props.file)
+    // only the file the dialog was opened with
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const go = async () => {
     if (!preview?.ok) return
@@ -103,7 +113,7 @@ export function ImportDialog(props: {
         <label className="field">
           <span>Format</span>
           <select id="f-import-format" value={format} onChange={(e) => setFormat(e.target.value as ImportFormat | 'auto')}>
-            <option value="auto">Detect it for me{shown ? ` (${IMPORT_FORMATS.find((f) => f.id === shown.format)?.label})` : ''}</option>
+            <option value="auto">Detect it for me{shown ? `: ${IMPORT_FORMATS.find((f) => f.id === shown.format)?.label}` : ''}</option>
             {IMPORT_FORMATS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
           </select>
         </label>
@@ -146,11 +156,12 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
     csv: { delimiter: ',', roleIds: false, allSteps: false, lane: true, details: true },
     board: { group: 'lane', milestones: false, people: true, dependsOn: true, status: true, details: true, stepId: false, delimiter: ',' },
     svg: { theme: 'light', title: true },
+    report: { byRole: true, details: true },
   })
   const [scale, setScale] = useState(2)
   const info = EXPORT_FORMATS.find((f) => f.id === format)!
   const base = (props.path?.split('/').pop() ?? '').replace(/\.raci\.json$/i, '') || slug(file.name ?? file.id, 'process')
-  const fileName = format === 'json' ? `${base}.raci.json` : format === 'csv' ? `${base}-raci.csv` : format === 'board' ? `${base}-board.csv` : `${base}${info.ext}`
+  const fileName = format === 'json' ? `${base}.raci.json` : format === 'csv' ? `${base}-raci.csv` : format === 'board' ? `${base}-board.csv` : format === 'report' ? `${base}-report.html` : `${base}${info.ext}`
   const patch = <K extends keyof ExportOptions>(k: K, v: Partial<NonNullable<ExportOptions[K]>>) => setOpts((o) => ({ ...o, [k]: { ...o[k], ...v } }))
 
   const out = useMemo(() => {
@@ -159,13 +170,21 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
         const s = toSvg(file, opts.svg)
         return { text: s.text, warnings: [] as string[], width: s.width, height: s.height }
       }
-      return { ...exportText(file, format, opts), width: 0, height: 0 }
+      return { ...exportText(file, format, format === 'report' ? { ...opts, report: { ...opts.report, date: today() } } : opts), width: 0, height: 0 }
     } catch (e) {
       return { text: '', warnings: [(e as Error).message], width: 0, height: 0 }
     }
   }, [file, format, opts])
   const image = format === 'svg' || format === 'png'
   const isText = format !== 'png'
+  // inside another page (a preview, an embed) the browser often refuses downloads, so Copy matters more
+  const embedded = useMemo(() => {
+    try {
+      return window.self !== window.top
+    } catch {
+      return true
+    }
+  }, [])
 
   const save = async () => {
     try {
@@ -176,6 +195,9 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
     }
   }
   const copy = async () => kit.toast((await copyText(out.text)) ? 'Copied' : 'Copy was blocked. Download the file instead.', 'info')
+  const print = async () => {
+    if (!(await printHtml(out.text))) kit.toast('The browser would not print from here. Download the report and print it from there.', 'error')
+  }
 
   return (
     <Dialog
@@ -186,11 +208,13 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
       footer={
         <>
           <button className="btn" onClick={props.onClose}>Close</button>
-          {isText && !image && <button className="btn" onClick={() => void copy()}><Icon name="copy" size={15} /> Copy</button>}
+          {isText && (!image || embedded) && <button className="btn" onClick={() => void copy()}><Icon name="copy" size={15} /> Copy</button>}
+          {format === 'report' && !embedded && <button className="btn" onClick={() => void print()}><Icon name="print" size={15} /> Print or save as PDF</button>}
           <button className="btn primary" onClick={() => void save()}><Icon name="download" size={15} /> Download {fileName}</button>
         </>
       }
     >
+      {embedded && <p className="notice small">This page is open inside another page, which often blocks downloads. If nothing downloads, use Copy and paste the text into a file.</p>}
       <div className="export-grid">
         <fieldset className="formats">
           <legend>Format</legend>
@@ -205,6 +229,12 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
         <div className="export-side">
           <p className="hint"><b>Leaves out:</b> {info.loses}</p>
           <div className="options">
+            {format === 'report' && (
+              <>
+                <Switch checked={opts.report.byRole !== false} onChange={(byRole) => patch('report', { byRole })} label="List each role's steps" help="A short card per role: what it is responsible for, accountable for, and so on." />
+                <Switch checked={opts.report.details !== false} onChange={(details) => patch('report', { details })} label="A table of every step" help="With its lane, description, time limit and notes." />
+              </>
+            )}
             {format === 'markdown' && <Switch checked={!!opts.markdown.extras} onChange={(extras) => patch('markdown', { extras })} label="Keep the layout and extra fields in a hidden comment" help="So the note can be opened here again without losing anything." />}
             {format === 'csv' && (
               <>
@@ -239,7 +269,9 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
           <div className="export-preview" aria-label="Preview">
             {image
               ? <img alt="Preview of the diagram" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(out.text)}`} />
-              : <pre>{out.text.length > 40000 ? `${out.text.slice(0, 40000)}\n… (the file is longer than this preview)` : out.text}</pre>}
+              : format === 'report'
+                ? <iframe title="Preview of the report" sandbox="" srcDoc={out.text} />
+                : <pre>{out.text.length > 40000 ? `${out.text.slice(0, 40000)}\n… (the file is longer than this preview)` : out.text}</pre>}
           </div>
         </div>
       </div>

@@ -134,12 +134,34 @@ export interface TableRow {
   extra: Record<string, string>
 }
 export interface RoleColumn { name: string; id?: string }
-export interface RaciTable { rows: TableRow[]; roleCols: RoleColumn[]; has: Record<Known, boolean>; warnings: string[] }
+export interface RaciTable {
+  rows: TableRow[]
+  roleCols: RoleColumn[]
+  has: Record<Known, boolean>
+  warnings: string[]
+  /** letters that came as a column of names (Responsible, Accountable...): each says who holds that letter, so it replaces the step's own */
+  listLetters: Letter[]
+}
 
 /** "AP Clerk [clerk]" -> name and id. */
 export function splitHeading(h: string): RoleColumn {
   const m = h.trim().match(/^(.*?)\s*\[([A-Za-z][A-Za-z0-9_-]*)\]$/)
   return m && m[1] ? { name: m[1].trim(), id: m[2] } : { name: h.trim() }
+}
+
+/** "Responsible", "Accountable (A)", "Resp." -> R, A, C or I. Nothing when the heading names none, or several. */
+function headingLetter(h: string): Letter | null {
+  const found = new Set<Letter>()
+  for (const m of h.toLowerCase().matchAll(/\b(responsible|accountable|consulted|informed|resp|acct|consult|inform)\b/g)) found.add(WORDS[m[1]])
+  return found.size === 1 ? [...found][0] : null
+}
+
+/** The names in one cell of a "who" column: "Finance, Legal" -> two roles. Blanks and "n/a" are nobody. */
+function namesIn(cell: string): string[] {
+  return cell
+    .split(/\s*(?:[,;|\n]|\s\/\s)\s*/)
+    .map((x) => x.trim().replace(/\s+/g, ' '))
+    .filter((x) => x && !/^(-+|–|—|n\/?a|none|nil|tbd|\?)$/i.test(x))
 }
 
 /** Reads a table of rows (header first) into steps and RACI letters. Shared by CSV and Markdown. */
@@ -153,17 +175,37 @@ export function readTable(grid: string[][]): RaciTable {
     const n = norm(h)
     for (const k of Object.keys(KNOWN) as Known[]) if (!taken.has(k) && (KNOWN[k] as readonly string[]).includes(n)) (kind.set(i, k), taken.add(k))
   })
+
+  // Two shapes of RACI table. A matrix has one column per role, with letters in the cells. A list has one column
+  // per letter (Responsible, Accountable...), with the names of the people or roles in the cells.
+  const listCols: { col: number; letter: Letter; name: string }[] = []
+  header.forEach((h, i) => {
+    const letter = h && !kind.has(i) ? headingLetter(h) : null
+    if (!letter) return
+    let letters = 0
+    let words = 0
+    for (const r of body) {
+      const v = (r[i] ?? '').trim()
+      if (!v) continue
+      if (parseLetters(v)) letters++
+      else words++
+    }
+    // a column of R, A, C, I marks is a role that happens to be called "Responsible", not a list of names
+    if (words > 0 || letters === 0) listCols.push({ col: i, letter, name: h })
+  })
+  const isList = (i: number) => listCols.some((c) => c.col === i)
+
   if (!taken.has('label')) {
-    const first = header.findIndex((h, i) => h && !kind.has(i))
+    const first = header.findIndex((h, i) => h && !kind.has(i) && !isList(i))
     if (first >= 0) (kind.set(first, 'label'), taken.add('label'))
   }
   const labelCol = [...kind].find(([, k]) => k === 'label')?.[0]
-  if (labelCol === undefined) return { rows: [], roleCols: [], has: Object.fromEntries(Object.keys(KNOWN).map((k) => [k, false])) as Record<Known, boolean>, warnings: ['No column holds the step names.'] }
+  if (labelCol === undefined) return { rows: [], roleCols: [], has: Object.fromEntries(Object.keys(KNOWN).map((k) => [k, false])) as Record<Known, boolean>, warnings: ['No column holds the step names.'], listLetters: [] }
 
   const roleCols: (RoleColumn & { col: number })[] = []
   const extraCols: { col: number; name: string }[] = []
   header.forEach((h, i) => {
-    if (!h || kind.has(i)) return
+    if (!h || kind.has(i) || isList(i)) return
     let good = 0
     let bad = 0
     for (const r of body) {
@@ -178,6 +220,9 @@ export function readTable(grid: string[][]): RaciTable {
 
   const rows: TableRow[] = []
   const bad: string[] = []
+  const found: RoleColumn[] = [] // roles named in the list columns, in order of first appearance
+  const foundAt = new Map<string, number>()
+  const hits: Map<number, Set<Letter>>[] = [] // per row: role (index in found) -> its letters
   body.forEach((r, n) => {
     const cell = (c: number | undefined) => (c === undefined ? '' : (r[c] ?? '').trim())
     const at = (k: Known) => cell([...kind].find(([, x]) => x === k)?.[0])
@@ -189,6 +234,18 @@ export function readTable(grid: string[][]): RaciTable {
       if (!parsed) bad.push(`Row ${n + 2}, ${rc.name}: could not read "${v}" as R, A, C or I`)
       return parsed ?? []
     })
+    const here = new Map<number, Set<Letter>>()
+    for (const l of ['R', 'A', 'C', 'I'] as Letter[]) {
+      for (const lc of listCols.filter((c) => c.letter === l)) {
+        for (const name of namesIn(cell(lc.col))) {
+          const key = name.toLowerCase()
+          if (!foundAt.has(key)) (foundAt.set(key, found.length), found.push({ name }))
+          const k = foundAt.get(key)!
+          here.set(k, (here.get(k) ?? new Set()).add(l))
+        }
+      }
+    }
+    hits.push(here)
     const extra: Record<string, string> = {}
     for (const e of extraCols) if (cell(e.col)) extra[e.name] = cell(e.col)
     rows.push({
@@ -204,9 +261,18 @@ export function readTable(grid: string[][]): RaciTable {
       extra,
     })
   })
+  // the roles found in the list columns follow the matrix ones, so every row has a letters entry for every role
+  found.forEach((f) => roleCols.push({ ...f, col: -1 }))
+  rows.forEach((row, n) => found.forEach((_, k) => row.letters.push(LETTERS.filter((l) => hits[n].get(k)?.has(l)))))
   if (bad.length) warnings.push(...bad.slice(0, 5), ...(bad.length > 5 ? [`…and ${bad.length - 5} more cells that were not R, A, C or I`] : []))
+  if (listCols.length) {
+    const named = [...new Set(listCols.map((c) => c.name))].map((x) => `“${x}”`)
+    const list = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}` : named[0]
+    warnings.push(`The ${list} ${named.length > 1 ? 'columns hold' : 'column holds'} names: ${found.length === 1 ? 'one role was' : `${found.length} roles were`} made from them.`)
+  }
   if (extraCols.length) warnings.push(`Kept as extra fields on each step: ${extraCols.map((c) => c.name).join(', ')}`)
-  return { rows, roleCols, has: Object.fromEntries((Object.keys(KNOWN) as Known[]).map((k) => [k, taken.has(k)])) as Record<Known, boolean>, warnings }
+  const listLetters = (['R', 'A', 'C', 'I'] as Letter[]).filter((l) => listCols.some((c) => c.letter === l))
+  return { rows, roleCols, has: Object.fromEntries((Object.keys(KNOWN) as Known[]).map((k) => [k, taken.has(k)])) as Record<Known, boolean>, warnings, listLetters }
 }
 
 const typeFrom = (v: string | undefined): string => {
@@ -279,6 +345,7 @@ export function mergeTable(file: ProcessFile, t: RaciTable): ImportResult & { up
     matched.add(step.id)
     let s = step
     const raci = { ...s.raci }
+    for (const l of t.listLetters) delete raci[l]
     colRole.forEach((roleId, i) => {
       for (const l of LETTERS) {
         const list = (raci[l] ?? []).filter((x) => x !== roleId)

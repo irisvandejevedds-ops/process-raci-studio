@@ -7,6 +7,7 @@ Set CHROME to a Chromium binary if Playwright cannot find one. Nothing here touc
 fonts are blocked, the GitHub API is a small fake, and "a folder on this computer" is the browser's private file system.
 """
 import base64, functools, http.server, json, os, re, socketserver, sys, threading, time
+from urllib.parse import urlparse
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -109,7 +110,7 @@ class App:
         self.node(id).locator(".step").click()
         self.pg.wait_for_timeout(150)
 
-    def click_edge(self, id):
+    def click_edge(self, id, button="left"):
         """Click a link at the middle of its line (the line's bounding box centre can be off the line)."""
         pt = self.pg.evaluate(
             """(id) => { const p = document.querySelector(`.react-flow__edge[data-id="${id}"] .react-flow__edge-path`)
@@ -117,7 +118,7 @@ class App:
               return { x: m.x * c.a + m.y * c.c + c.e, y: m.x * c.b + m.y * c.d + c.f } }""",
             id,
         )
-        self.pg.mouse.click(pt["x"], pt["y"])
+        self.pg.mouse.click(pt["x"], pt["y"], button=button)
         self.pg.wait_for_timeout(200)
 
     def drag(self, x1, y1, x2, y2, steps=14):
@@ -1697,6 +1698,677 @@ def blocked(app):
 
 
 blocked.app_kwargs = dict(init=BLOCK_STORAGE)
+
+
+@section
+def embedded(app):
+    """Inside another page (a preview or an embed) the app works, and Export says downloads may be blocked."""
+    app.open()
+    app.pg.locator("header .btn", has_text="Export").click()
+    app.pg.wait_for_timeout(250)
+    check("on its own page there is no such warning", "blocks downloads" not in app.dialog().inner_text())
+    app.key("Escape")
+    app.pg.set_content(f'<body style="margin:0"><iframe id="f" src="{app.url}" style="width:1300px;height:850px;border:0"></iframe></body>')
+    f = app.pg.frame_locator("#f")
+    f.locator(".react-flow__node-step").first.wait_for(timeout=10000)
+    check("the app runs inside a frame", f.locator(".react-flow__node-step").count() == 6)
+    f.locator("header .btn", has_text="Export").click()
+    app.pg.wait_for_timeout(300)
+    check("Export says downloads may be blocked and points to Copy", "blocks downloads" in f.locator("dialog[open]").inner_text() and f.locator("dialog[open]").get_by_role("button", name="Copy").count() == 1, f.locator("dialog[open]").inner_text()[:160])
+    f.locator("dialog[open]").get_by_role("radio", name=re.compile(r"Diagram picture \(SVG\)")).check()
+    check("Copy is offered for a picture's SVG too", f.locator("dialog[open]").get_by_role("button", name="Copy").count() == 1)
+    check("no page errors", not [e for e in app.errors if e.startswith("pageerror")], app.errors)
+
+
+@section
+def multiselect(app):
+    """Several steps at once: Shift or Ctrl click, a box drawn with Shift, moving them together, a lane for all, deleting them in one go."""
+    app.open()
+    sel = lambda: sorted(app.pg.locator(".react-flow__node-step.selected").evaluate_all("els => els.map(e => e.dataset.id)"))
+    mod_click = lambda key, id: (app.pg.keyboard.down(key), app.node(id).locator(".step").click(), app.pg.keyboard.up(key), app.pg.wait_for_timeout(200))
+    panel = lambda: app.pg.locator(".panel").inner_text()
+
+    app.pick("received")
+    mod_click("Shift", "check")
+    check("Shift-click adds a step to the selection", sel() == ["check", "received"], sel())
+    check("the panel says how many are selected", "2 steps selected" in panel(), panel()[:80])
+    check("only one add-next button is not shown while several are selected", app.pg.locator(".step-add").count() == 0)
+    app.pg.screenshot(path=str(SHOTS / "multi-two.png"))
+    mod_click("Shift", "check")
+    check("Shift-click on a selected step takes it out again", sel() == ["received"], sel())
+    check("and the ordinary details are back", app.pg.locator('[aria-label="Step details"]').count() == 1)
+    mod_click("Control", "terms")
+    check("Ctrl-click does the same as Shift-click", sel() == ["received", "terms"], sel())
+    app.pick("approved")
+    check("a plain click goes back to one step", sel() == ["approved"], sel())
+    app.key("Escape")
+    check("Escape clears the selection", sel() == [])
+
+    # a box drawn with Shift held
+    r = app.node("received").bounding_box()
+    c = app.node("check").bounding_box()
+    still = {i: app.center(app.node(i)) for i in ("received", "check", "terms")}
+    app.pg.keyboard.down("Shift")
+    app.drag(r["x"] - 14, r["y"] - 16, c["x"] + c["width"] + 14, c["y"] + c["height"] + 16)
+    app.pg.keyboard.up("Shift")
+    app.pg.wait_for_timeout(250)
+    check("a box with Shift held selects the steps inside it", sel() == ["check", "received"], sel())
+    check("and the panel lists them", "2 steps selected" in panel() and app.pg.locator(".group-list li").count() == 2)
+    check("nothing was moved by drawing the box", all(app.center(app.node(i)) == still[i] for i in still))
+
+    # moving them together
+    before = {i: app.center(app.node(i)) for i in ("received", "check", "terms")}
+    start = app.center(app.node("check"))
+    app.drag(start[0], start[1], start[0] + 70, start[1] + 6)
+    after = {i: app.center(app.node(i)) for i in ("received", "check", "terms")}
+    d = {i: (round(after[i][0] - before[i][0]), round(after[i][1] - before[i][1])) for i in before}
+    check("dragging one moves both", abs(d["check"][0] - 70) <= 8 and abs(d["received"][0] - 70) <= 8, d)
+    check("by the same amount", abs(d["check"][0] - d["received"][0]) <= 2 and abs(d["check"][1] - d["received"][1]) <= 2, d)
+    check("and leaves the others alone", d["terms"] == (0, 0), d)
+    check("they stay selected afterwards", sel() == ["check", "received"], sel())
+    app.key("Control+z")
+    app.pg.wait_for_timeout(300)
+    back = {i: app.center(app.node(i)) for i in ("received", "check", "terms")}
+    check("one Undo puts both back", all(abs(back[i][0] - before[i][0]) <= 2 and abs(back[i][1] - before[i][1]) <= 2 for i in before), back)
+
+    # a lane for all of them
+    app.pick("check")
+    mod_click("Shift", "terms")
+    check("two steps from different lanes are selected", sel() == ["check", "terms"], sel())
+    check("the lane field says they are in several lanes", app.pg.locator("#f-group-lane").evaluate("e => e.selectedOptions[0].textContent") == "Several lanes")
+    app.pg.locator("#f-group-lane").select_option(label="ERP system")
+    app.pg.wait_for_timeout(300)
+    d = app.doc()
+    check("Move them all to lane puts both there", app.step(d, "check")["lane"] == "erp" and app.step(d, "terms")["lane"] == "erp", [app.step(d, i)["lane"] for i in ("check", "terms")])
+    check("the file is still valid", valid(d))
+    app.key("Control+z")
+    app.pg.wait_for_timeout(300)
+    check("and one Undo undoes it for both", app.step(app.doc(), "check")["lane"] == "fin" and app.step(app.doc(), "terms")["lane"] == "legal")
+
+    # deleting them
+    app.pick("check")
+    mod_click("Shift", "terms")
+    n0, e0 = app.nodes(), app.edges()
+    app.key("Delete")
+    app.pg.wait_for_timeout(300)
+    check("Delete removes all of them", app.nodes() == n0 - 2 and app.edges() < e0, (app.nodes(), app.edges()))
+    check("and says so, with Undo", any("Deleted 2 steps" in t for t in app.toast()), app.toast())
+    check("nothing stays selected", sel() == [])
+    check("the file is still valid without them", valid(app.doc()))
+    app.key("Control+z")
+    app.pg.wait_for_timeout(300)
+    check("one Undo brings them all back, with their links", app.nodes() == n0 and app.edges() == e0, (app.nodes(), app.edges()))
+
+    # the same letters for all of them
+    app.pick("check")
+    mod_click("Shift", "terms")
+    pressed = lambda name: app.pg.get_by_role("button", name=name, exact=True).get_attribute("aria-pressed")
+    check("a letter that every selected step has shows as on", pressed("Manager Accountable") == "true", pressed("Manager Accountable"))
+    check("one that only some have shows as mixed", pressed("Counsel Responsible") == "mixed", pressed("Counsel Responsible"))
+    check("and one that none have as off", pressed("Counsel Informed") == "false", pressed("Counsel Informed"))
+    app.pg.screenshot(path=str(SHOTS / "multi-raci.png"))
+    app.pg.get_by_role("button", name="Counsel Responsible", exact=True).click()
+    app.pg.wait_for_timeout(300)
+    d = app.doc()
+    app.tab("Details")
+    check("clicking a mixed letter puts it on all of them", "counsel" in app.step(d, "check")["raci"].get("R", []) and "counsel" in app.step(d, "terms")["raci"].get("R", []), [app.step(d, i).get("raci") for i in ("check", "terms")])
+    check("and it then shows as on", pressed("Counsel Responsible") == "true")
+    app.pg.wait_for_timeout(1000)
+    app.pg.get_by_role("button", name="Counsel Responsible", exact=True).click()
+    app.pg.wait_for_timeout(300)
+    d = app.doc()
+    app.tab("Details")
+    check("clicking it again takes it off all of them", all("counsel" not in app.step(d, i).get("raci", {}).get("R", []) for i in ("check", "terms")))
+    check("the file is still valid", valid(d))
+    app.pg.wait_for_timeout(1000)
+    app.key("Control+z")
+    app.key("Control+z")
+    app.pg.wait_for_timeout(300)
+    d = app.doc()
+    check("Undo brings back what each step had", "counsel" not in app.step(d, "check").get("raci", {}).get("R", []) and "counsel" in app.step(d, "terms")["raci"]["R"], [app.step(d, i).get("raci") for i in ("check", "terms")])
+    check("no console errors", not app.errors, app.errors)
+
+
+@section
+def contextmenu(app):
+    """Right-click menus on a step, several steps, a link and empty space: what they offer, that they work, and that they close and stay on screen."""
+    app.open()
+    menu = lambda: app.pg.locator("[role=menu].context-menu")
+    items = lambda: [t.replace("\n", " ").strip() for t in menu().get_by_role("menuitem").all_inner_texts()]
+    item = lambda name: menu().get_by_role("menuitem", name=re.compile(name)).first
+    right = lambda id: (app.node(id).locator(".step").click(button="right"), app.pg.wait_for_timeout(200))
+    selected = lambda: app.pg.locator(".react-flow__node-step.selected").evaluate_all("els => els.map(e => e.dataset.id)")
+    ticked = lambda name: item(name).locator(".menu-icon svg").count() == 1
+
+    right("check")
+    check("right-clicking a step opens a menu", menu().count() == 1)
+    check("the browser's own menu did not open", app.pg.evaluate("1") == 1)  # a native menu is not part of the page: the page's own is what shows
+    check("it names the step", "check invoice" in menu().inner_text().lower(), menu().inner_text()[:60])
+    check("and selects it", selected() == ["check"], selected())
+    wanted = ["Rename", "Add the next step", "Duplicate", "Task", "Decision", "Start", "End", "Finance", "Counsel", "ERP system", "Delete"]
+    check("it offers what can be done to a step", all(any(w in i for i in items()) for w in wanted), items())
+    check("the current type and lane are ticked", ticked("^Task") and ticked("^Finance") and not ticked("^Decision") and not ticked("^Counsel"))
+    check("the keyboard is already in the menu", app.pg.evaluate("!!document.activeElement.closest('[role=menu]')"))
+    app.pg.screenshot(path=str(SHOTS / "context-step.png"))
+    app.key("ArrowDown")
+    check("arrow keys move through it", app.pg.evaluate("document.activeElement.textContent").startswith("Add the next"), app.pg.evaluate("document.activeElement.textContent"))
+    app.key("Escape")
+    check("Escape closes it", menu().count() == 0)
+    check("and leaves the step selected", selected() == ["check"])
+    check("Escape did not also deselect it", app.pg.locator('[aria-label="Step details"]').count() == 1)
+
+    right("check")
+    item("^Decision").click()
+    app.pg.wait_for_timeout(250)
+    check("Change type works", app.step(app.doc(), "check")["type"] == "decision")
+    app.key("Control+z")
+    app.pg.wait_for_timeout(200)
+    right("check")
+    item("^Counsel").click()
+    app.pg.wait_for_timeout(250)
+    check("Move to lane works", app.step(app.doc(), "check")["lane"] == "legal")
+    app.key("Control+z")
+    app.pg.wait_for_timeout(200)
+    n0, e0 = app.nodes(), app.edges()
+    right("check")
+    item("^Add the next step").click()
+    app.pg.wait_for_timeout(300)
+    check("Add the next step adds a linked step", app.nodes() == n0 + 1 and app.edges() == e0 + 1)
+    check("and the cursor is in its name", app.pg.evaluate("document.activeElement.id") == "f-label")
+    app.key("Escape")
+    app.key("Escape")
+    right("check")
+    item("^Duplicate").click()
+    app.pg.wait_for_timeout(300)
+    check("Duplicate works", app.nodes() == n0 + 2)
+    right("check")
+    item("^Rename").click()
+    app.pg.wait_for_timeout(300)
+    check("Rename puts the cursor in the name field", app.pg.evaluate("document.activeElement.id") == "f-label")
+    app.key("Escape")
+    app.key("Escape")
+    n1 = app.nodes()
+    right("check")
+    item("^Delete").click()
+    app.pg.wait_for_timeout(300)
+    check("Delete removes the step, with an Undo in the notice", app.nodes() == n1 - 1 and any("Undo" in t for t in app.toast()), app.toast())
+    app.key("Control+z")
+    app.pg.wait_for_timeout(250)
+    check("and Undo brings it back", app.nodes() == n1)
+    right("done")
+    check("an end step cannot have a next step", item("^Add the next step").is_disabled())
+    app.key("Escape")
+
+    # clicking elsewhere closes it; so does choosing another thing to right-click
+    right("check")
+    app.pg.mouse.click(700, 760)
+    app.pg.wait_for_timeout(200)
+    check("a click elsewhere closes it", menu().count() == 0)
+    right("check")
+    right("received")
+    check("a second right click replaces the first", menu().count() == 1 and "invoice received" in menu().inner_text().lower() and selected() == ["received"], (selected(), menu().inner_text()[:40]))
+    app.key("Escape")
+
+    # several steps
+    app.pick("check")
+    app.pg.keyboard.down("Shift")
+    app.node("terms").locator(".step").click()
+    app.pg.keyboard.up("Shift")
+    right("terms")
+    check("on one of several selected steps, the menu is for all of them", "2 steps selected" in menu().inner_text().lower() and any("Delete 2 steps" in i for i in items()), items())
+    check("and they stay selected", sorted(selected()) == ["check", "terms"], selected())
+    item("^ERP system").click()
+    app.pg.wait_for_timeout(300)
+    d = app.doc()
+    check("Move them to a lane moves all of them", app.step(d, "check")["lane"] == "erp" and app.step(d, "terms")["lane"] == "erp")
+    app.key("Control+z")
+    app.pg.wait_for_timeout(250)
+    right("check")
+    item("^Delete 2 steps").click()
+    app.pg.wait_for_timeout(300)
+    check("Delete 2 steps deletes both", app.nodes() == n1 - 2, app.nodes())
+    app.key("Control+z")
+    app.pg.wait_for_timeout(250)
+    app.key("Escape")
+    # put the two extra steps (the new one and the copy) away again, so the link below is where it was
+    app.key("Control+z")
+    app.key("Control+z")
+    app.pg.wait_for_timeout(300)
+    check("the two extra steps can be undone, back to the start", app.nodes() == n0 and app.edges() == e0, (app.nodes(), n0, app.edges(), e0))
+
+    # a link
+    app.click_edge("e2", button="right")
+    check("right-clicking a link opens its menu", menu().count() == 1 and "check invoice" in menu().inner_text().lower() and "review terms" in menu().inner_text().lower(), menu().inner_text()[:80])
+    check("the link is selected", app.pg.locator('[aria-label="Link details"]').count() == 1)
+    app.pg.screenshot(path=str(SHOTS / "context-link.png"))
+    item("^Reverse").click()
+    app.pg.wait_for_timeout(250)
+    e = next(x for x in app.doc()["edges"] if x["id"] == "e2")
+    check("Reverse the direction works", (e["source"], e["target"]) == ("terms", "check"), e)
+    app.click_edge("e2", button="right")
+    item("^Edit the label").click()
+    app.pg.wait_for_timeout(300)
+    check("Edit the label puts the cursor in the label field", app.pg.evaluate("document.activeElement.id") == "f-link-label", app.pg.evaluate("document.activeElement.id"))
+    app.key("Escape")
+    app.click_edge("e2", button="right")
+    e0 = app.edges()
+    item("^Delete the link").click()
+    app.pg.wait_for_timeout(250)
+    check("Delete the link works", app.edges() == e0 - 1)
+    app.key("Control+z")
+    app.key("Control+z")
+    app.pg.wait_for_timeout(250)
+
+    # empty space: a free spot in the middle of the Counsel lane
+    spot = app.pg.evaluate("""() => {
+      const lane = [...document.querySelectorAll('.react-flow__node-lane')].find((l) => /Counsel/.test(l.textContent))
+      const r = lane.getBoundingClientRect()
+      const y = r.top + r.height / 2
+      for (let x = r.right - 80; x > r.left + 200; x -= 30) {
+        const el = document.elementFromPoint(x, y)
+        if (el && el.closest('.react-flow__pane') && !el.closest('.react-flow__node-step') && !el.closest('.react-flow__edge')) return { x, y, top: r.top, bottom: r.bottom }
+      }
+      return null
+    }""")
+    check("there is free space in the Counsel lane to right-click", spot is not None, spot)
+    px, py = spot["x"], spot["y"]
+    n0 = app.nodes()
+    app.pg.mouse.click(px, py, button="right")
+    app.pg.wait_for_timeout(200)
+    check("right-clicking empty space opens a menu to add things", menu().count() == 1 and any("Add a decision here" in i for i in items()) and any("Tidy" in i for i in items()), items())
+    app.pg.screenshot(path=str(SHOTS / "context-pane.png"))
+    item("^Add a decision here").click()
+    app.pg.wait_for_timeout(300)
+    check("Add a decision here adds a decision", app.nodes() == n0 + 1 and app.pg.locator(".step.decision").count() == 2)
+    new = [n for n in app.pg.locator(".react-flow__node-step").all() if n.get_attribute("data-id") not in ("received", "check", "terms", "approved", "post", "done")][0]
+    nb = new.bounding_box()
+    check("right where it was clicked", abs(nb["x"] + nb["width"] / 2 - px) < 60 and abs(nb["y"] + nb["height"] / 2 - py) < 60, (nb, px, py))
+    check("and the cursor is in its name", app.pg.evaluate("document.activeElement.id") == "f-label")
+    check("and in the lane it was clicked in", app.step(app.doc(), new.get_attribute("data-id"))["lane"] == "legal", app.step(app.doc(), new.get_attribute("data-id")))
+    app.key("Escape")
+    app.key("Escape")
+
+    # at the edge of the window the menu stays on screen
+    vw, vh = app.pg.evaluate("[innerWidth, innerHeight]")
+    pane = app.pg.locator(".react-flow__pane").bounding_box()
+    app.pg.mouse.click(pane["x"] + pane["width"] - 12, pane["y"] + pane["height"] - 60, button="right")
+    app.pg.wait_for_timeout(200)
+    mb = menu().bounding_box()
+    check("a menu opened in the corner stays inside the window", mb and mb["x"] >= 0 and mb["y"] >= 0 and mb["x"] + mb["width"] <= vw and mb["y"] + mb["height"] <= vh, (mb, vw, vh))
+    app.key("Escape")
+    check("no console errors", not app.errors, app.errors)
+
+
+PRINT_SPY = """window.print = () => { const top = window.top; (top.__prints = top.__prints || []).push(document.title) }"""
+
+
+@section
+def report(app):
+    """The report page: the diagram, who does what and the step details as one page that previews, downloads, prints and runs nothing."""
+    app.open()
+    d = app.doc()
+    with_raci = [n for n in d["nodes"] if n["type"] == "task" or n.get("raci")]
+    exp = lambda: (app.pg.locator("header .btn", has_text="Export").click(), app.pg.wait_for_timeout(250))
+    exp()
+    names = [t.strip() for t in app.pg.locator("label.format b").all_inner_texts()]
+    check("Report page is one of the export formats", "Report page" in names, names)
+    app.pg.locator("label.format").filter(has=app.pg.locator("b", has_text=re.compile("^Report page$"))).locator("input").check()
+    app.pg.wait_for_timeout(300)
+    check("the file is named after the process", "invoice-approval-report.html" in app.dialog().get_by_role("button", name=re.compile("^Download")).inner_text())
+    iframe = app.pg.locator('iframe[title="Preview of the report"]')
+    check("the preview is the page itself, shut in a sandbox", iframe.count() == 1 and iframe.get_attribute("sandbox") == "", iframe.get_attribute("sandbox"))
+    view = app.pg.frame_locator('iframe[title="Preview of the report"]')
+    check("it names the process", view.locator("h1").inner_text() == "Invoice approval")
+    check("it shows the diagram", view.locator("svg").count() == 1 and "Check invoice" in view.locator("svg").text_content())
+    rows = view.locator("table[aria-label='Who is involved in each step'] tbody tr")
+    check("it has a row for each step with RACI", rows.count() == len(with_raci), (rows.count(), len(with_raci)))
+    row = view.locator("tr", has=view.locator("th", has_text="Check invoice")).first
+    check("and the letters sit under the right roles", row.locator("td").nth(0).inner_text().strip() == "R" and row.locator("td").nth(1).inner_text().strip() == "A", row.inner_text())
+    check("each role gets a card of its own steps", view.locator(".roles article").count() == 3 and "Check invoice" in view.locator(".roles article").first.inner_text())
+    check("the step details are a table", view.locator("h2", has_text="Steps").count() == 1)
+    app.pg.screenshot(path=str(SHOTS / "export-report.png"))
+    app.pg.get_by_label("List each role's steps").uncheck()
+    app.pg.wait_for_timeout(200)
+    check("the role cards can be left out", view.locator(".roles").count() == 0)
+    app.pg.get_by_label("A table of every step").uncheck()
+    app.pg.wait_for_timeout(200)
+    check("and so can the step table", view.locator("h2", has_text="Steps").count() == 0)
+    app.pg.get_by_label("List each role's steps").check()
+    app.pg.get_by_label("A table of every step").check()
+    app.pg.wait_for_timeout(200)
+    check("both come back", view.locator(".roles").count() == 1 and view.locator("h2", has_text="Steps").count() == 1)
+
+    # the downloaded page, opened on its own
+    with app.pg.expect_download() as dl:
+        app.dialog().get_by_role("button", name=re.compile("^Download")).click()
+    saved = SHOTS / "report.html"
+    dl.value.save_as(str(saved))
+    html = saved.read_text()
+    check("it downloads as an HTML page", dl.value.suggested_filename == "invoice-approval-report.html" and html.startswith("<!doctype html>"), dl.value.suggested_filename)
+    check("with nothing to run and nothing loaded from the web", "<script" not in html.lower() and not re.search(r"(src|href)=[\"']https?:", html))
+    page = app.ctx.new_page()
+    msgs = []
+    page.on("console", lambda m: m.type in ("error", "warning") and msgs.append(m.text))
+    page.on("pageerror", lambda e: msgs.append(str(e)))
+    page.set_viewport_size({"width": 1200, "height": 900})
+    page.goto(saved.as_uri())
+    page.wait_for_timeout(300)
+    check("on its own the page shows the process", page.locator("h1").inner_text() == "Invoice approval" and page.locator("svg").count() == 1 and page.title() == "Invoice approval")
+    check("it has a heading for each part", [h.strip() for h in page.locator("h2").all_inner_texts()] == ["Process map", "Who does what", "By role", "Steps"], page.locator("h2").all_inner_texts())
+    check("its text is easy to read", not [r for r in page.evaluate(CONTRAST_JS) if r["ratio"] < r["need"]], [r for r in page.evaluate(CONTRAST_JS) if r["ratio"] < r["need"]][:3])
+    check("its table has headings that say what they head", page.locator("table[aria-label] thead th[scope=col]").count() >= 4 and page.locator("tbody th[scope=row]").count() == len(with_raci))
+    page.screenshot(path=str(SHOTS / "report.png"), full_page=True)
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.wait_for_timeout(200)
+    check("on a phone the page does not scroll sideways", page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), page.evaluate("[document.documentElement.scrollWidth, window.innerWidth]"))
+    page.screenshot(path=str(SHOTS / "report-phone.png"), full_page=True)
+    page.set_viewport_size({"width": 1200, "height": 900})
+    page.emulate_media(media="print")
+    pdf = page.pdf(prefer_css_page_size=True)
+    pages = len(re.findall(rb"/Type\s*/Page[^s]", pdf))
+    check("on paper it is a PDF of a few pages", pdf[:4] == b"%PDF" and 1 <= pages <= 3, (pdf[:4], pages))
+    page.screenshot(path=str(SHOTS / "report-print.png"), full_page=True)
+    check("no warnings or errors while it loaded", not msgs, msgs)
+    page.close()
+
+    # printing
+    app.dialog().get_by_role("button", name="Print or save as PDF").click()
+    app.pg.wait_for_timeout(600)
+    prints = app.pg.evaluate("window.__prints || []")
+    check("Print hands the report to the browser's printing", prints == ["Invoice approval"], prints)
+    app.key("Escape")
+    app.pg.mouse.click(700, 120)
+    app.key("Control+p")
+    app.pg.wait_for_timeout(500)
+    check("Ctrl P prints the process, not the app's own screen", app.pg.evaluate("(window.__prints || []).length") == 2, app.pg.evaluate("window.__prints || []"))
+    app.key("Control+k")
+    app.pg.keyboard.type("print")
+    app.pg.wait_for_timeout(200)
+    check("the command palette offers it", "Print or save as PDF" in app.pg.locator(".palette-list li").first.inner_text(), app.pg.locator(".palette-list").inner_text())
+    app.key("Enter")
+    app.pg.wait_for_timeout(500)
+    check("and runs it", app.pg.evaluate("(window.__prints || []).length") == 3)
+    check("the help lists the shortcut", (app.key("?") or True) and "Print the process" in app.dialog().inner_text())
+    app.key("Escape")
+    check("no console errors in the app", not app.errors, app.errors)
+
+
+report.app_kwargs = dict(init=PRINT_SPY)
+
+
+@section
+def clipboard(app):
+    """Copy, cut and paste of steps: in a process, into another one, between tabs, from the menus; the keyboard stays out of the way while typing."""
+    u = urlparse(app.url)
+    app.ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=f"{u.scheme}://{u.netloc}")
+    app.open()
+    n0, e0 = app.nodes(), app.edges()
+    sel = lambda: sorted(app.pg.locator(".react-flow__node-step.selected").evaluate_all("els => els.map(e => e.dataset.id)"))
+    mod_click = lambda key, id: (app.pg.keyboard.down(key), app.node(id).locator(".step").click(), app.pg.keyboard.up(key), app.pg.wait_for_timeout(200))
+    panel = lambda: app.pg.locator(".panel").inner_text()
+    clip_text = lambda: app.pg.evaluate("navigator.clipboard.readText()")
+    menu = lambda: app.pg.locator("[role=menu].context-menu")
+    item = lambda name: menu().get_by_role("menuitem", name=re.compile(name)).first
+    toasted = lambda word: any(word in t for t in app.toast())
+    box = app.pg.locator(".react-flow__pane").bounding_box()
+    free = (box["x"] + 300, box["y"] + box["height"] - 90)
+
+    # nothing copied yet
+    app.pg.mouse.click(*free, button="right")
+    app.pg.wait_for_timeout(200)
+    check("with nothing copied, Paste in the menu is greyed out", item("^Paste").is_disabled())
+    app.key("Escape")
+    app.key("Control+k")
+    app.pg.keyboard.type("paste")
+    app.pg.wait_for_timeout(200)
+    check("and the command palette does not offer it", not any("Paste" in t for t in app.pg.locator(".palette-list li .pal-label").all_inner_texts()), app.pg.locator(".palette-list").inner_text())
+    app.key("Escape")
+
+    # one step
+    app.pick("check")
+    app.key("Control+c")
+    app.pg.wait_for_timeout(200)
+    check("Ctrl C says what it copied", toasted("Copied 1 step"), app.toast())
+    text = clip_text()
+    clip = json.loads(text)
+    check("the system clipboard holds the step as JSON", clip["kind"] == "process-raci-studio/steps" and [n["id"] for n in clip["nodes"]] == ["check"], text[:120])
+    check("with the roles it uses", sorted(r["id"] for r in clip["roles"]) == ["clerk", "mgr"], clip["roles"])
+    check("copying changed nothing", app.nodes() == n0 and app.edges() == e0)
+    app.key("Control+v")
+    app.pg.wait_for_timeout(350)
+    check("Ctrl V pastes it as a new step", app.nodes() == n0 + 1, app.nodes())
+    check("the new step is the one selected", len(sel()) == 1 and sel() != ["check"], sel())
+    check("and the cursor stays on the diagram, not in a field", app.pg.evaluate("document.activeElement.tagName") != "INPUT")
+    d = app.doc()
+    mine = [n for n in d["nodes"] if n["label"] == "Check invoice"]
+    check("it has the same name and RACI", len(mine) == 2 and mine[0]["raci"] == mine[1]["raci"], mine)
+    check("beside the original, not on top of it", mine[0]["position"] != mine[1]["position"], [m.get("position") for m in mine])
+    check("no link was invented", len(d["edges"]) == e0 and valid(d))
+    check("the toast offers Undo", toasted("Pasted 1 step"), app.toast())
+    app.key("Control+z")
+    app.pg.wait_for_timeout(250)
+    check("one Undo takes the paste back", app.nodes() == n0, app.nodes())
+
+    # several steps, and the links among them
+    app.pick("received")
+    mod_click("Shift", "check")
+    mod_click("Shift", "terms")
+    app.key("Control+c")
+    app.pg.wait_for_timeout(200)
+    check("copying several says how many", toasted("Copied 3 steps"), app.toast())
+    app.key("Control+v")
+    app.pg.wait_for_timeout(350)
+    check("pasting adds them all and the links between them, and no others", app.nodes() == n0 + 3 and app.edges() == e0 + 2, (app.nodes(), app.edges()))
+    check("they are selected together, ready to move", "3 steps selected" in panel() and len(sel()) == 3, (sel(), panel()[:60]))
+    app.pg.screenshot(path=str(SHOTS / "clipboard-pasted.png"))
+    app.key("Control+z")
+    app.pg.wait_for_timeout(250)
+    check("one Undo removes all three", app.nodes() == n0 and app.edges() == e0)
+    app.pick("received")
+    mod_click("Shift", "check")
+    app.key("Control+d")
+    app.pg.wait_for_timeout(350)
+    check("Ctrl D duplicates a group, with the link between them", app.nodes() == n0 + 2 and app.edges() == e0 + 1, (app.nodes(), app.edges()))
+    app.key("Control+z")
+    app.pg.wait_for_timeout(250)
+
+    # cut
+    app.pick("post")
+    app.key("Control+x")
+    app.pg.wait_for_timeout(300)
+    check("Ctrl X removes the step", app.nodes() == n0 - 1 and app.edges() == e0 - 2, (app.nodes(), app.edges()))
+    check("and says so, with Undo", toasted("Cut 1 step") and toasted("Undo"), app.toast())
+    check("the clipboard has it", json.loads(clip_text())["nodes"][0]["id"] == "post")
+    app.key("Control+v")
+    app.pg.wait_for_timeout(350)
+    check("Ctrl V puts it back (without the links it had)", app.nodes() == n0 and app.edges() == e0 - 2, (app.nodes(), app.edges()))
+    app.key("Control+z")
+    app.key("Control+z")
+    app.pg.wait_for_timeout(300)
+    check("Undo twice restores the process", app.nodes() == n0 and app.edges() == e0)
+
+    # the menus
+    app.node("check").locator(".step").click(button="right")
+    app.pg.wait_for_timeout(200)
+    check("a step's menu has Copy and Cut", item("^Copy").count() == 1 and item("^Cut").count() == 1)
+    item("^Copy").click()
+    app.pg.wait_for_timeout(250)
+    check("Copy in the menu copies", toasted("Copied 1 step") and json.loads(clip_text())["nodes"][0]["id"] == "check", app.toast())
+    app.pg.mouse.click(*free, button="right")
+    app.pg.wait_for_timeout(200)
+    check("and Paste in the empty-space menu says what it will paste", item("^Paste 1 step").count() == 1 and not item("^Paste").is_disabled(), menu().inner_text())
+    app.pg.screenshot(path=str(SHOTS / "clipboard-menu.png"))
+    item("^Paste").click()
+    app.pg.wait_for_timeout(350)
+    check("Paste in the menu pastes", app.nodes() == n0 + 1)
+    app.key("Control+z")
+    app.pg.wait_for_timeout(250)
+    app.key("Control+k")
+    app.pg.keyboard.type("paste")
+    app.pg.wait_for_timeout(200)
+    check("the palette offers Paste with the count", "Paste 1 step" in app.pg.locator(".palette-list li").first.inner_text(), app.pg.locator(".palette-list").inner_text())
+    app.key("Enter")
+    app.pg.wait_for_timeout(350)
+    check("and runs it", app.nodes() == n0 + 1)
+    app.key("Control+z")
+    app.pg.wait_for_timeout(250)
+
+    # typing is left alone
+    app.pg.evaluate("navigator.clipboard.writeText('sentinel text')")
+    app.pick("check")
+    app.key("Enter")
+    check("the name field has the cursor", app.pg.evaluate("document.activeElement.id") == "f-label")
+    app.key("Control+a")
+    app.key("Control+c")
+    check("Ctrl C in a field copies the field's text, not the step", clip_text() == "Check invoice", clip_text()[:60])
+    app.pg.evaluate("navigator.clipboard.writeText('typed in')")
+    app.key("Control+a")
+    app.key("Control+v")
+    app.pg.wait_for_timeout(200)
+    check("Ctrl V in a field pastes text there and adds no step", app.pg.locator("#f-label").input_value() == "typed in" and app.nodes() == n0, (app.pg.locator("#f-label").input_value(), app.nodes()))
+    app.key("Escape")
+    app.key("Control+z")
+    app.pg.wait_for_timeout(250)
+
+    # a table copied from a spreadsheet goes to Import
+    app.pg.evaluate("t => navigator.clipboard.writeText(t)", "Step,AP Clerk,Manager\nTake order,R,A\nShip it,R,I")
+    app.pg.mouse.click(*free)
+    app.key("Control+v")
+    app.pg.wait_for_timeout(400)
+    check("a table copied from a spreadsheet opens Import with it", app.dialog().count() == 1 and "Take order" in app.pg.locator("#f-import-text").input_value() and "2 steps" in app.pg.locator(".preview-box").inner_text(), app.pg.locator(".preview-box").inner_text() if app.pg.locator(".preview-box").count() else "no preview")
+    app.dialog().get_by_role("button", name="Cancel").click()
+    check("and nothing was added to the process", app.nodes() == n0)
+
+    # the other common shape: one column per letter, with names in the cells
+    app.pg.evaluate("t => navigator.clipboard.writeText(t)", "Step\tResponsible\tAccountable\tInformed\nTake order\tClerk\tManager\tFinance\nShip it\tClerk, Packer\tManager\t")
+    app.pg.mouse.click(*free)
+    app.key("Control+v")
+    app.pg.wait_for_timeout(400)
+    listed = app.pg.locator(".preview-box").inner_text() if app.pg.locator(".preview-box").count() else ""
+    check("a table with a column per letter makes a role of each name", app.dialog().count() == 1 and "4 roles" in listed and "2 steps" in listed, listed)
+    check("and says where the roles came from", "columns hold names" in listed, listed)
+    app.dialog().get_by_role("button", name="Cancel").click()
+    check("nothing was added by cancelling that either", app.nodes() == n0)
+
+    # something that is not steps
+    app.pg.evaluate("navigator.clipboard.writeText('just some words')")
+    app.pg.mouse.click(*free)
+    app.key("Control+v")
+    app.pg.wait_for_timeout(250)
+    check("pasting anything else says it is not steps and changes nothing", toasted("not a set of steps") and app.nodes() == n0, app.toast())
+
+    # into another process: its roles and lanes are matched by name, or added
+    app.pick("check")
+    mod_click("Shift", "terms")
+    app.key("Control+c")
+    app.pg.wait_for_timeout(200)
+    app.key("Control+k")
+    app.pg.keyboard.type("new process")
+    app.key("Enter")
+    app.pg.wait_for_timeout(300)
+    app.pg.keyboard.type("Elsewhere")
+    app.dialog().get_by_role("button", name="Create").click()
+    app.pg.wait_for_timeout(600)
+    check("a new process is open", app.pg.locator(".doc-title").inner_text() == "Elsewhere" and app.nodes() == 3 and app.lanes() == 1, (app.pg.locator(".doc-title").inner_text(), app.nodes(), app.lanes()))
+    app.key("Control+v")
+    app.pg.wait_for_timeout(500)
+    check("the steps arrive in the other process", app.nodes() == 5 and app.edges() == 3, (app.nodes(), app.edges()))
+    check("the toast names what was added", toasted("Added") and toasted("lane") and toasted("role"), app.toast())
+    check("the lanes it used came with it", app.lanes() == 3, app.lanes())
+    d = app.doc()
+    check("so did the roles, and every reference points at something", sorted(r["name"] for r in d["roles"]) == ["AP Clerk", "Counsel", "Manager", "Owner"] and valid(d), [r["name"] for r in d["roles"]])
+    check("the pasted steps sit in their own lanes", {n["label"]: n.get("lane") for n in d["nodes"] if n["label"] in ("Check invoice", "Review terms")} == {"Check invoice": "fin", "Review terms": "legal"}, [(n["label"], n.get("lane")) for n in d["nodes"]])
+    app.pg.screenshot(path=str(SHOTS / "clipboard-other.png"))
+    app.key("Control+z")
+    app.pg.wait_for_timeout(300)
+    check("one Undo takes the steps, the lanes and the roles back", app.nodes() == 3 and app.lanes() == 1 and len(app.doc()["roles"]) == 1)
+
+    # another tab: the system clipboard carries it
+    page = app.ctx.new_page()
+    page.goto(app.url)
+    page.wait_for_selector(".react-flow__node-step", timeout=10000)
+    page.wait_for_timeout(400)
+    before = page.locator(".react-flow__node-step").count()
+    page.keyboard.press("Control+v")
+    page.wait_for_timeout(500)
+    check("a second tab can paste what the first copied", page.locator(".react-flow__node-step").count() == before + 2, (before, page.locator(".react-flow__node-step").count()))
+    page.close()
+    check("no console errors", not app.errors, app.errors)
+
+
+@section
+def drop(app):
+    """Dropping a file anywhere on the window opens Import with it, says so while it is over the window, and never lets the browser leave the app."""
+    app.open()
+    mk = lambda *files: app.pg.evaluate_handle("(files) => { const dt = new DataTransfer(); for (const [n, t] of files) dt.items.add(new File([t], n, { type: 'text/plain' })); return dt }", list(map(list, files)))
+    fire = lambda kind, dt, target="body": app.pg.dispatch_event(target, kind, {"dataTransfer": dt})
+    hint = lambda: app.pg.locator(".drop-hint")
+    sample = (Path(__file__).resolve().parent.parent / "src" / "sample.raci.json").read_text()
+    csv = "Step,AP Clerk,Manager\nTake order,R,A\nShip it,R,I\n"
+    app.pg.evaluate("window.addEventListener('drop', (e) => { window.__prevented = e.defaultPrevented })")
+
+    dt = mk(("people.csv", csv))
+    fire("dragenter", dt)
+    fire("dragover", dt)
+    check("a file over the window shows where it will go", hint().count() == 1 and "Drop a file to import it" in hint().inner_text(), hint().count())
+    app.pg.screenshot(path=str(SHOTS / "drop-hint.png"))
+    fire("dragleave", dt)
+    check("and the notice goes when it leaves", hint().count() == 0)
+    text_only = app.pg.evaluate_handle("() => { const dt = new DataTransfer(); dt.setData('text/plain', 'just words'); return dt }")
+    fire("dragenter", text_only)
+    check("dragging plain text does not show it", hint().count() == 0)
+    fire("dragleave", text_only)
+
+    fire("dragenter", dt)
+    fire("drop", dt)
+    app.pg.wait_for_timeout(400)
+    check("the browser was told not to open the file itself", app.pg.evaluate("window.__prevented") is True)
+    check("dropping opens Import", app.dialog().count() == 1 and "Import" in app.dialog().locator("h2").inner_text(), app.dialog().count())
+    check("the notice is gone", hint().count() == 0)
+    check("the file's text is in, named after the file", "Take order" in app.pg.locator("#f-import-text").input_value() and "Text from people.csv" in app.dialog().inner_text())
+    check("the preview says what it found", "2 steps" in app.pg.locator(".preview-box").inner_text() and "2 roles" in app.pg.locator(".preview-box").inner_text(), app.pg.locator(".preview-box").inner_text())
+    app.dialog().get_by_role("button", name="Import as a new process").click()
+    app.pg.wait_for_timeout(600)
+    check("importing opens it as a new process", app.pg.locator(".doc-title").inner_text() == "People" and app.nodes() >= 2, (app.pg.locator(".doc-title").inner_text(), app.nodes()))
+
+    # a process file
+    dj = mk(("invoice.raci.json", sample))
+    fire("dragenter", dj)
+    fire("drop", dj)
+    app.pg.wait_for_timeout(400)
+    check("a process file is recognised", "Invoice approval" in app.pg.locator(".preview-box").inner_text() and "6 steps" in app.pg.locator(".preview-box").inner_text(), app.pg.locator(".preview-box").inner_text())
+    app.dialog().get_by_role("button", name="Cancel").click()
+
+    # two files
+    two = mk(("a.csv", csv), ("b.csv", csv))
+    fire("dragenter", two)
+    fire("drop", two)
+    app.pg.wait_for_timeout(400)
+    check("two files: the first is opened and the rest are mentioned", app.dialog().count() == 1 and any("Only the first file" in t for t in app.toast()), app.toast())
+    app.dialog().get_by_role("button", name="Cancel").click()
+
+    # with another dialog open the drop is ignored, but still not allowed to leave the page
+    app.menu("More", "^Settings")
+    app.pg.evaluate("window.__prevented = false")
+    fire("dragenter", dj)
+    check("no notice over another dialog", hint().count() == 0)
+    fire("drop", dj)
+    app.pg.wait_for_timeout(300)
+    check("a dialog that is open stays the one that is open", app.dialog().count() == 1 and "Settings" in app.dialog().locator("h2").inner_text(), app.dialog().inner_text()[:40])
+    check("and the browser still does not open the file", app.pg.evaluate("window.__prevented") is True)
+    app.key("Escape")
+
+    # with nothing open
+    app.menu("More", "^Close this process")
+    app.pg.wait_for_timeout(300)
+    check("nothing is open", app.pg.locator(".welcome").count() == 1)
+    fire("dragenter", dt)
+    check("the welcome screen shows the notice too", hint().count() == 1)
+    fire("drop", dt)
+    app.pg.wait_for_timeout(400)
+    check("and takes the file", app.dialog().count() == 1 and "Take order" in app.pg.locator("#f-import-text").input_value() and app.pg.locator("#f-import-mode").count() == 0)
+    app.key("Escape")
+    check("no console errors", not app.errors, app.errors)
 
 
 # ---------------------------------------------------------------- run

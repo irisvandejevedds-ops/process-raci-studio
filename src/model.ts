@@ -106,16 +106,181 @@ export function deleteStep(file: ProcessFile, id: string): ProcessFile {
   }
 }
 
-/** A drag on the canvas, written back as lane plus lane-relative position. */
-export function moveStep(file: ProcessFile, id: string, at: Point): ProcessFile {
+/** Removes several steps, and every link that touched one of them, as one edit. */
+export function deleteSteps(file: ProcessFile, ids: Iterable<string>): ProcessFile {
+  const gone = new Set(ids)
+  return {
+    ...file,
+    nodes: file.nodes.filter((n) => !gone.has(n.id)),
+    edges: file.edges.filter((e) => !gone.has(e.source) && !gone.has(e.target)),
+  }
+}
+
+// ---- copy and paste ----
+
+export const CLIP_KIND = 'process-raci-studio/steps'
+
+/** Steps lifted out of a process with the links between them and the roles and lanes they use. They can be pasted into any process. */
+export interface StepClip {
+  kind: typeof CLIP_KIND
+  version: 1
+  /** id of the process they were copied from */
+  from: string
+  roles: Role[]
+  lanes: Lane[]
+  nodes: Step[]
+  edges: Link[]
+}
+
+/** The steps with these ids as a clip, or null when none of them exist. Positions are written out so a paste keeps the arrangement. */
+export function copySteps(file: ProcessFile, ids: Iterable<string>): StepClip | null {
+  const want = new Set(ids)
   const L = layout(file)
-  const band = bandAt(L, at.y + NODE_H / 2)
-  if (!band) return updateStep(file, id, (s) => ({ ...s, position: round(at) }))
-  const position = round({
-    x: Math.max(4, at.x - LABEL_W),
-    y: Math.min(Math.max(4, band.h - NODE_H - 4), Math.max(4, at.y - band.y)),
-  })
-  return updateStep(file, id, (s) => ({ ...s, lane: band.id, position }))
+  const nodes = file.nodes.filter((n) => want.has(n.id)).map((n) => ({ ...structuredClone(n), position: { ...L.rel.get(n.id)! } }))
+  if (!nodes.length) return null
+  const have = new Set(nodes.map((n) => n.id))
+  const roleIds = new Set(nodes.flatMap((n) => LETTERS.flatMap((l) => n.raci?.[l] ?? [])))
+  const laneIds = new Set(nodes.map((n) => n.lane).filter((l): l is string => !!l))
+  return {
+    kind: CLIP_KIND,
+    version: 1,
+    from: file.id,
+    roles: file.roles.filter((r) => roleIds.has(r.id)).map((r) => structuredClone(r)),
+    lanes: (file.lanes ?? []).filter((l) => laneIds.has(l.id)).map((l) => ({ ...structuredClone(l), ...(l.roles ? { roles: l.roles.filter((r) => roleIds.has(r)) } : {}) })),
+    nodes,
+    edges: file.edges.filter((e) => have.has(e.source) && have.has(e.target)).map((e) => structuredClone(e)),
+  }
+}
+
+/** A clip from text (the clipboard, a file), or null when the text is not one. Strict, because anything can be on the clipboard. */
+export function parseClip(text: string): StepClip | null {
+  const t = text.trim()
+  if (!t.startsWith('{') || t.length > 2_000_000) return null
+  let data: Partial<StepClip> | null
+  try {
+    data = JSON.parse(t)
+  } catch {
+    return null
+  }
+  if (!data || data.kind !== CLIP_KIND || data.version !== 1 || !Array.isArray(data.nodes) || !data.nodes.length) return null
+  const clip = { roles: [], lanes: [], edges: [], ...data } as StepClip
+  try {
+    // the same checks a file gets on opening: shapes, unique ids, and every reference points at something in the clip
+    checkProcess({ schemaVersion: 1, id: 'clip', roles: clip.roles, lanes: clip.lanes, nodes: clip.nodes, edges: clip.edges })
+  } catch {
+    return null
+  }
+  return { ...clip, from: typeof clip.from === 'string' ? clip.from : '' }
+}
+
+export interface Pasted { file: ProcessFile; ids: string[]; addedRoles: string[]; addedLanes: string[] }
+
+const norm = (s: string | undefined) => (s ?? '').trim().toLowerCase()
+
+/**
+ * Puts a clip into a process. Roles and lanes are matched by name, so a clip from another process lines up with this
+ * one, and are added when they are missing (a process with no lanes stays without). Steps and links get fresh ids, and
+ * nothing lands on top of a step that is already there. Into the process it came from, the copy sits a little to the side.
+ */
+export function pasteSteps(file: ProcessFile, clip: StepClip, opts: { nudge?: number } = {}): Pasted {
+  let work = file
+  const addedRoles: string[] = []
+  const addedLanes: string[] = []
+
+  const roleMap = new Map<string, string>()
+  for (const r of clip.roles) {
+    const same = work.roles.filter((x) => norm(x.name) === norm(r.name))
+    const match = same.find((x) => norm(x.department) === norm(r.department)) ?? same[0]
+    if (match) {
+      roleMap.set(r.id, match.id)
+      continue
+    }
+    const id = uniqueId(work.roles.map((x) => x.id), r.id)
+    work = { ...work, roles: [...work.roles, { ...structuredClone(r), id }] }
+    roleMap.set(r.id, id)
+    addedRoles.push(r.name)
+  }
+
+  const laneMap = new Map<string, string>()
+  if (work.lanes?.length) {
+    for (const l of clip.lanes) {
+      const match = work.lanes!.find((x) => norm(x.name) === norm(l.name))
+      if (match) {
+        laneMap.set(l.id, match.id)
+        continue
+      }
+      const id = uniqueId(work.lanes!.map((x) => x.id), l.id)
+      const lane: Lane = { ...structuredClone(l), id, ...(l.roles ? { roles: l.roles.map((r) => roleMap.get(r)).filter((r): r is string => !!r) } : {}) }
+      work = { ...work, lanes: [...work.lanes!, lane] }
+      laneMap.set(l.id, id)
+      addedLanes.push(l.name)
+    }
+  }
+
+  const taken = new Set(work.nodes.map((n) => n.id))
+  const idMap = new Map<string, string>()
+  for (const n of clip.nodes) {
+    const id = uniqueId(taken, n.id)
+    taken.add(id)
+    idMap.set(n.id, id)
+  }
+  const shift = (opts.nudge ?? (clip.from === file.id ? 1 : 0)) * 24
+  const ids: string[] = []
+  for (const n of clip.nodes) {
+    const lane = n.lane ? laneMap.get(n.lane) : undefined
+    const raci: Raci = {}
+    for (const l of LETTERS) {
+      const mapped = (n.raci?.[l] ?? []).map((r) => roleMap.get(r)).filter((r): r is string => !!r)
+      if (mapped.length) raci[l] = [...new Set(mapped)]
+    }
+    const { lane: _lane, raci: _raci, position: _position, ...rest } = structuredClone(n)
+    const at = freeSpot(work, lane, { x: (n.position?.x ?? 20) + shift, y: (n.position?.y ?? 20) + shift })
+    const step: Step = { ...rest, id: idMap.get(n.id)!, ...(lane ? { lane } : {}), position: at, ...(Object.keys(raci).length ? { raci } : {}) }
+    work = { ...work, nodes: [...work.nodes, step] }
+    ids.push(step.id)
+  }
+
+  const edges = [...work.edges]
+  for (const e of clip.edges) {
+    const source = idMap.get(e.source)
+    const target = idMap.get(e.target)
+    if (!source || !target) continue
+    const used = new Set(edges.map((x) => x.id))
+    let n = edges.length + 1
+    while (used.has(`e${n}`)) n++
+    edges.push({ ...structuredClone(e), id: `e${n}`, source, target })
+  }
+  return { file: { ...work, edges }, ids, addedRoles, addedLanes }
+}
+
+/**
+ * A drag on the canvas, written back as lane plus lane-relative position. Several steps can be dropped at once:
+ * every drop is read against the layout as it was before the drag, so moving a group across lanes stays consistent.
+ */
+export function moveSteps(file: ProcessFile, moves: { id: string; at: Point }[]): ProcessFile {
+  const L = layout(file)
+  const to = new Map(moves.map((m) => [m.id, m.at]))
+  return {
+    ...file,
+    nodes: file.nodes.map((s) => {
+      const at = to.get(s.id)
+      if (!at) return s
+      const band = bandAt(L, at.y + NODE_H / 2)
+      if (!band) return { ...s, position: round(at) }
+      const position = round({
+        x: Math.max(4, at.x - LABEL_W),
+        y: Math.min(Math.max(4, band.h - NODE_H - 4), Math.max(4, at.y - band.y)),
+      })
+      return { ...s, lane: band.id, position }
+    }),
+  }
+}
+
+export const moveStep = (file: ProcessFile, id: string, at: Point): ProcessFile => moveSteps(file, [{ id, at }])
+
+/** Several steps to one lane, each placed where it does not sit on another step. */
+export function changeLanes(file: ProcessFile, ids: string[], lane: string | undefined): ProcessFile {
+  return ids.reduce((f, id) => changeLane(f, id, lane), file)
 }
 
 export function changeLane(file: ProcessFile, id: string, lane: string | undefined): ProcessFile {
@@ -185,6 +350,20 @@ export function nextLetters(current: Letter[]): Letter[] {
 export function toggleLetter(step: Step, role: string, letter: Letter): Step {
   const now = lettersFor(step, role)
   return setLetters(step, role, now.includes(letter) ? now.filter((x) => x !== letter) : [...now, letter])
+}
+
+/** Puts a letter for a role on every listed step (other than start and end steps), or takes it off them all. */
+export function setLetterOn(file: ProcessFile, ids: string[], role: string, letter: Letter, on: boolean): ProcessFile {
+  const picked = new Set(ids)
+  return {
+    ...file,
+    nodes: file.nodes.map((n) => {
+      if (!picked.has(n.id) || n.type === 'start' || n.type === 'end') return n
+      const now = lettersFor(n, role)
+      if (now.includes(letter) === on) return n
+      return setLetters(n, role, on ? [...now, letter] : now.filter((x) => x !== letter))
+    }),
+  }
 }
 
 /** How many steps each role is R, A, C or I on. */
