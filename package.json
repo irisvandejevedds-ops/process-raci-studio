@@ -8,7 +8,8 @@
     "build": "node build.mjs",
     "typecheck": "tsc",
     "test:unit": "node test/run-unit.mjs",
-    "test:e2e": "python3 test/e2e.py"
+    "test:e2e": "python3 test/e2e.py",
+    "build:portable": "npm run build && node build-portable.mjs"
   },
   "keywords": [],
   "author": "",
