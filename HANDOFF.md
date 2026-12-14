@@ -8,7 +8,7 @@ Context for whoever works on this next. For what the app does and how to run it,
 
 The user asked for a finished, working v1 with quality-of-life features, customisability, options and attention to UX, built without asking questions, and will give feedback on the finished product. Everything below that is not in v1 is a decision for after that feedback.
 
-- Tests: `npm test` (typecheck + 64 unit tests) and `python3 test/e2e.py` (about 535 browser checks in 21 sections: core, connect, matrix, importexport, settings, shortcuts, files, folder, github (with a fake API), setup (roles and lanes), details, a11y, dark, phone, blocked, embedded, multiselect, contextmenu, report, clipboard, drop). Saved files are validated against the schema inside the e2e run.
+- Tests: `npm test` (typecheck + 64 unit tests) and `python3 test/e2e.py` (537 browser checks in 21 sections: core, connect, matrix, importexport, settings, shortcuts, files, folder, github (with a fake API), setup (roles and lanes), details, a11y, dark, phone, blocked, embedded, multiselect, contextmenu, report, clipboard, drop). Saved files are validated against the schema inside the e2e run.
 - The published prototype artifact is private: https://claude.ai/artifact/KZbFs8GujrDQXvrLTby4rA. It is republished from `dist/` at the end of a working session.
 - `dist/` is not committed. `npm run build` makes it.
 
