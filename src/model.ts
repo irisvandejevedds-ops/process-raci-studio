@@ -11,7 +11,7 @@ export const ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]*$/
 export function slug(text: string, fallback = 'item'): string {
   const s = text
     .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')

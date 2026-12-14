@@ -55,7 +55,7 @@ export function toMarkdown(file: ProcessFile, opts: MarkdownOptions = {}): Expor
 // ---- reading ----
 
 function splitFront(text: string): { front: string; body: string } {
-  const m = /^﻿?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)
+  const m = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)
   return m ? { front: m[1], body: text.slice(m[0].length) } : { front: '', body: text }
 }
 

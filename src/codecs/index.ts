@@ -60,7 +60,7 @@ export function detectFormat(name: string, text: string): ImportFormat | null {
   if (/\.(md|markdown)$/.test(n)) return 'markdown'
   if (/\.(mmd|mermaid)$/.test(n)) return 'mermaid'
   if (/\.(csv|tsv)$/.test(n)) return 'csv'
-  const t = text.replace(/^﻿/, '').trimStart()
+  const t = text.replace(/^\uFEFF/, '').trimStart()
   if (t.startsWith('{')) return 'json'
   const body = t.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, '').trimStart()
   if (/^(%%.*\r?\n\s*)*(flowchart|graph)\b/i.test(body)) return 'mermaid'

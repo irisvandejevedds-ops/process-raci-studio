@@ -14,7 +14,7 @@ const same = (a: ProcessFile, b: ProcessFile) => assert.deepEqual(JSON.parse(ser
 
 test('csv parsing handles quotes, newlines, delimiters and a BOM', () => {
   assert.deepEqual(parseCsv('a,b\r\n"x, y","line1\nline2"\r\n\r\n'), [['a', 'b'], ['x, y', 'line1\nline2']])
-  assert.deepEqual(parseCsv('﻿a;b\n1;2'), [['a', 'b'], ['1', '2']])
+  assert.deepEqual(parseCsv('\uFEFFa;b\n1;2'), [['a', 'b'], ['1', '2']])
   assert.deepEqual(parseCsv('a\tb\n1\t2'), [['a', 'b'], ['1', '2']])
   assert.deepEqual(parseCsv('say,"he said ""hi"""'), [['say', 'he said "hi"']])
   const rows = [['a', 'b,c', 'd"e', ' pad '], ['', 'x\ny', '', '']]

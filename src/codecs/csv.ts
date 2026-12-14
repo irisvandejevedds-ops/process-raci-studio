@@ -21,7 +21,7 @@ function detectDelimiter(s: string): string {
 
 /** Parses CSV or TSV text (comma, semicolon, tab or pipe separated). Blank rows are dropped. */
 export function parseCsv(text: string, delimiter?: string): string[][] {
-  const s = text.replace(/^﻿/, '')
+  const s = text.replace(/^\uFEFF/, '')
   const d = delimiter ?? detectDelimiter(s)
   const rows: string[][] = []
   let row: string[] = []

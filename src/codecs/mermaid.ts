@@ -177,7 +177,7 @@ export function parseMermaid(source: string): MermaidGraph {
     }
     const node = () => {
       ws()
-      const m = /^[A-Za-z0-9_À-￿](?:[\wÀ-￿]|-(?=[\wÀ-￿]))*/.exec(st.slice(i))
+      const m = /^[A-Za-z0-9_\u00C0-\uFFFF](?:[\w\u00C0-\uFFFF]|-(?=[\w\u00C0-\uFFFF]))*/.exec(st.slice(i))
       if (!m) throw new Skip()
       i += m[0].length
       const id = m[0]
