@@ -1,12 +1,14 @@
 {
-  "name": "raci-proto",
+  "name": "process-raci-studio",
   "version": "1.0.0",
-  "description": "",
+  "description": "Swimlane process maps and RACI matrices, stored as one JSON file per process.",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "npm run typecheck && npm run test:unit",
     "build": "node build.mjs",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "test:unit": "node test/run-unit.mjs",
+    "test:e2e": "python3 test/e2e.py"
   },
   "keywords": [],
   "author": "",

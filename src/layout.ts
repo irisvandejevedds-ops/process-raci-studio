@@ -1,0 +1,137 @@
+// Where steps and lanes sit on the canvas. File positions are relative to the step's lane.
+import type { Point, ProcessFile, Step } from './types'
+
+export const LABEL_W = 40
+export const LANE_H = 140 // minimum lane height
+export const NODE_W = 136
+export const NODE_H = 58
+export const COL_W = 172
+export const PAD = 20
+export const GAP = 16
+const LANE_PAD = 12
+
+export interface Band { id?: string; name: string; y: number; h: number; index: number }
+export interface Layout {
+  bands: Band[]
+  /** position relative to the lane (or the canvas, with no lanes) */
+  rel: Map<string, Point>
+  /** canvas position of the top-left corner */
+  at: Map<string, Point>
+  width: number
+  height: number
+}
+
+/** Column of each step: longest path from a start, ignoring edges that close a loop. */
+export function columns(file: ProcessFile): Map<string, number> {
+  const next = new Map<string, string[]>(file.nodes.map((n) => [n.id, []]))
+  for (const e of file.edges) next.get(e.source)?.push(e.target)
+  const state = new Map<string, 'open' | 'done'>()
+  const loops = new Set<string>()
+  const order: string[] = []
+  // Start the search at the start steps, then at steps nothing links to, so the loop that gets
+  // cut is the one that goes back to an earlier step whatever order the file lists them in.
+  const hasIn = new Set(file.edges.map((e) => e.target))
+  const roots = [
+    ...file.nodes.filter((n) => n.type === 'start'),
+    ...file.nodes.filter((n) => n.type !== 'start' && !hasIn.has(n.id)),
+    ...file.nodes.filter((n) => n.type !== 'start' && hasIn.has(n.id)),
+  ]
+  // iterative depth-first search so very long processes cannot overflow the stack
+  for (const root of roots) {
+    if (state.has(root.id)) continue
+    const stack: { id: string; i: number }[] = [{ id: root.id, i: 0 }]
+    state.set(root.id, 'open')
+    while (stack.length) {
+      const top = stack[stack.length - 1]
+      const out = next.get(top.id) ?? []
+      if (top.i < out.length) {
+        const t = out[top.i++]
+        if (state.get(t) === 'open') loops.add(`${top.id}>${t}`)
+        else if (!state.has(t) && next.has(t)) {
+          state.set(t, 'open')
+          stack.push({ id: t, i: 0 })
+        }
+      } else {
+        state.set(top.id, 'done')
+        order.unshift(top.id)
+        stack.pop()
+      }
+    }
+  }
+  const col = new Map(file.nodes.map((n) => [n.id, 0]))
+  for (const id of order) {
+    for (const t of next.get(id) ?? []) {
+      if (!loops.has(`${id}>${t}`) && col.has(t)) col.set(t, Math.max(col.get(t)!, col.get(id)! + 1))
+    }
+  }
+  return col
+}
+
+export function layout(file: ProcessFile): Layout {
+  const lanes = file.lanes ?? []
+  const hasLanes = lanes.length > 0
+  const laneAt = new Map(lanes.map((l, i) => [l.id, i]))
+  const bandOf = (n: Step) => (hasLanes ? (n.lane !== undefined && laneAt.has(n.lane) ? laneAt.get(n.lane)! : lanes.length) : 0)
+  const col = columns(file)
+
+  // steps without a stored position take the next free row in their lane and column
+  const used = new Map<string, number>()
+  const slot = new Map<string, number>()
+  const rows: number[] = []
+  for (const n of file.nodes) {
+    if (n.position) continue
+    const b = bandOf(n)
+    const key = `${b}:${col.get(n.id)}`
+    const s = used.get(key) ?? 0
+    used.set(key, s + 1)
+    slot.set(n.id, s)
+    rows[b] = Math.max(rows[b] ?? 1, s + 1)
+  }
+  const rel = new Map<string, Point>()
+  for (const n of file.nodes) {
+    if (n.position) {
+      rel.set(n.id, n.position)
+      continue
+    }
+    const b = bandOf(n)
+    const s = slot.get(n.id) ?? 0
+    const many = (rows[b] ?? 1) > 1
+    const y = hasLanes ? (many ? LANE_PAD + s * (NODE_H + GAP) : (LANE_H - NODE_H) / 2) : PAD + s * (NODE_H + GAP)
+    rel.set(n.id, { x: PAD + (col.get(n.id) ?? 0) * COL_W, y })
+  }
+
+  const bands: Band[] = []
+  if (hasLanes) {
+    const count = lanes.length + (file.nodes.some((n) => bandOf(n) === lanes.length) ? 1 : 0)
+    const heights: number[] = Array(count).fill(LANE_H)
+    for (const n of file.nodes) heights[bandOf(n)] = Math.max(heights[bandOf(n)], rel.get(n.id)!.y + NODE_H + LANE_PAD)
+    let y = 0
+    for (let i = 0; i < count; i++) {
+      bands.push({ id: lanes[i]?.id, name: lanes[i]?.name ?? 'No lane', y, h: heights[i], index: i })
+      y += heights[i]
+    }
+  }
+  const at = new Map<string, Point>()
+  for (const n of file.nodes) {
+    const r = rel.get(n.id)!
+    at.set(n.id, hasLanes ? { x: LABEL_W + r.x, y: bands[bandOf(n)].y + r.y } : r)
+  }
+  const right = Math.max(0, ...[...at.values()].map((p) => p.x))
+  const bottom = Math.max(0, ...[...at.values()].map((p) => p.y))
+  const height = hasLanes ? bands[bands.length - 1].y + bands[bands.length - 1].h : bottom + NODE_H + PAD * 2
+  return { bands, rel, at, width: Math.max(600, right + NODE_W + 40), height }
+}
+
+/** The band a canvas y coordinate falls in (clamped to the first or last band). */
+export function bandAt(l: Layout, y: number): Band | undefined {
+  if (!l.bands.length) return undefined
+  if (y < 0) return l.bands[0]
+  return l.bands.find((b) => y >= b.y && y < b.y + b.h) ?? l.bands[l.bands.length - 1]
+}
+
+/** Which sides an edge leaves and enters by. Forward edges run right to left; others loop over or down. */
+export function sides(src: Point, tgt: Point): { from: 'l' | 'r' | 't' | 'b'; to: 'l' | 'r' | 't' | 'b' } {
+  if (tgt.x >= src.x + NODE_W - 4) return { from: 'r', to: 'l' }
+  if (tgt.x + NODE_W <= src.x + 4) return { from: 't', to: 't' }
+  return tgt.y >= src.y ? { from: 'b', to: 't' } : { from: 't', to: 'b' }
+}

@@ -1,122 +1,166 @@
-// The process file (see process-raci.schema.json) and the adapter that places it on the canvas.
+// Edits on a process file. Every function returns a new file; nothing is changed in place.
+import { COL_W, GAP, LABEL_W, LANE_H, NODE_H, NODE_W, PAD, bandAt, layout, columns } from './layout'
+import { LETTERS, hasRaci, type Letter, type Lane, type Link, type Point, type ProcessFile, type Raci, type Role, type Step } from './types'
 
-export const LETTERS = ['A', 'R', 'C', 'I'] as const
-export type Letter = (typeof LETTERS)[number]
-export type Raci = Partial<Record<Letter, string[]>>
+export * from './types'
+export { COL_W, GAP, LABEL_W, LANE_H, NODE_H, NODE_W, PAD, layout, columns } from './layout'
 
-export interface Role { id: string; name: string; department?: string; metadata?: Record<string, unknown> }
-export interface Lane { id: string; name: string; roles?: string[]; metadata?: Record<string, unknown> }
-export interface Point { x: number; y: number }
-export interface Step {
-  id: string
-  type: string
-  label: string
-  lane?: string
-  position?: Point
-  description?: string
-  sla?: string
-  notes?: string
-  raci?: Raci
-  metadata?: Record<string, unknown>
-}
-export interface Link { id: string; source: string; target: string; label?: string; condition?: string }
-export interface ProcessFile {
-  schemaVersion: 1
-  id: string
-  name?: string
-  roles: Role[]
-  lanes?: Lane[]
-  nodes: Step[]
-  edges: Link[]
-  metadata?: Record<string, unknown>
+export const ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]*$/
+
+/** Lower-case, hyphenated id made from free text. Always matches ID_PATTERN. */
+export function slug(text: string, fallback = 'item'): string {
+  const s = text
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  const out = s || fallback
+  return /^[a-z]/.test(out) ? out : `${fallback}-${out}`
 }
 
-export const LABEL_W = 40
-export const LANE_H = 140
-export const NODE_W = 136
-export const NODE_H = 58
-const COL_W = 172
-const PAD = 20
-
-export interface Band { id?: string; name: string; y: number }
-
-/** One horizontal band per lane, plus one for steps that have no lane. */
-export function bands(file: ProcessFile): Band[] {
-  const lanes = file.lanes ?? []
-  const out: Band[] = lanes.map((l, i) => ({ id: l.id, name: l.name, y: i * LANE_H }))
-  if (lanes.length && file.nodes.some((n) => !lanes.some((l) => l.id === n.lane))) {
-    out.push({ name: 'No lane', y: out.length * LANE_H })
-  }
-  return out
+export function uniqueId(taken: Iterable<string>, base: string): string {
+  const set = taken instanceof Set ? taken : new Set(taken)
+  if (!set.has(base)) return base
+  for (let n = 2; ; n++) if (!set.has(`${base}-${n}`)) return `${base}-${n}`
 }
 
-/** Column of each step: longest path from a start, ignoring edges that close a loop. */
-function columns(file: ProcessFile): Map<string, number> {
-  const next = new Map<string, string[]>(file.nodes.map((n) => [n.id, []]))
-  for (const e of file.edges) next.get(e.source)?.push(e.target)
-  const state = new Map<string, 'open' | 'done'>()
-  const loops = new Set<string>()
-  const order: string[] = []
-  const visit = (id: string) => {
-    state.set(id, 'open')
-    for (const t of next.get(id) ?? []) {
-      if (state.get(t) === 'open') loops.add(`${id}>${t}`)
-      else if (!state.has(t) && next.has(t)) visit(t)
-    }
-    state.set(id, 'done')
-    order.unshift(id)
-  }
-  for (const n of file.nodes) if (!state.has(n.id)) visit(n.id)
-  const col = new Map(file.nodes.map((n) => [n.id, 0]))
-  for (const id of order) {
-    for (const t of next.get(id) ?? []) {
-      if (!loops.has(`${id}>${t}`) && col.has(t)) col.set(t, Math.max(col.get(t)!, col.get(id)! + 1))
-    }
-  }
-  return col
+const nextEdgeId = (file: ProcessFile) => {
+  const taken = new Set(file.edges.map((e) => e.id))
+  for (let n = file.edges.length + 1; ; n++) if (!taken.has(`e${n}`)) return `e${n}`
 }
 
-/** Canvas coordinates of every step. File positions are relative to the step's lane. */
-export function placements(file: ProcessFile): Map<string, Point> {
-  const all = bands(file)
-  const col = columns(file)
-  return new Map(
-    file.nodes.map((n) => {
-      const band = all.find((b) => b.id === n.lane) ?? all[all.length - 1]
-      const rel = n.position ?? { x: PAD + col.get(n.id)! * COL_W, y: (LANE_H - NODE_H) / 2 }
-      return [n.id, { x: (band ? LABEL_W : 0) + rel.x, y: (band?.y ?? 0) + rel.y }]
-    }),
-  )
+const round = (p: Point): Point => ({ x: Math.round(p.x), y: Math.round(p.y) })
+
+// ---- process ----
+
+export function setProcessInfo(file: ProcessFile, patch: { name?: string; description?: string }): ProcessFile {
+  const next = { ...file }
+  if ('name' in patch) next.name = patch.name || undefined
+  if ('description' in patch) next.description = patch.description || undefined
+  return next
 }
+
+// ---- steps ----
 
 export function updateStep(file: ProcessFile, id: string, change: (s: Step) => Step): ProcessFile {
   return { ...file, nodes: file.nodes.map((n) => (n.id === id ? change(n) : n)) }
 }
 
+/** The nearest spot at or below `p` that does not sit on another step in the same lane. */
+function freeSpot(file: ProcessFile, lane: string | undefined, p: Point, ignore?: string): Point {
+  const L = layout(file)
+  const laned = !!file.lanes?.length
+  const peers = file.nodes.filter((n) => n.id !== ignore && (!laned || n.lane === lane))
+  let y = p.y
+  for (let guard = 0; guard < 60; guard++) {
+    const hit = peers.find((n) => {
+      const r = L.rel.get(n.id)!
+      return Math.abs(r.x - p.x) < NODE_W + 8 && Math.abs(r.y - y) < NODE_H + 8
+    })
+    if (!hit) break
+    y = L.rel.get(hit.id)!.y + NODE_H + GAP
+  }
+  return round({ x: p.x, y })
+}
+
+export interface AddStepOptions { type?: string; lane?: string; after?: string; label?: string }
+
+/** A new step: after another step (and linked to it), or at the end of a lane. */
+export function addStep(file: ProcessFile, opts: AddStepOptions = {}): { file: ProcessFile; id: string } {
+  const type = opts.type ?? 'task'
+  const label = opts.label ?? (type === 'task' ? 'New step' : type[0].toUpperCase() + type.slice(1))
+  const id = uniqueId(file.nodes.map((n) => n.id), slug(label, type))
+  const L = layout(file)
+  const anchor = opts.after ? file.nodes.find((n) => n.id === opts.after) : undefined
+  const laned = !!file.lanes?.length
+  const lane = laned ? (opts.lane ?? anchor?.lane ?? file.lanes![0].id) : undefined
+  const peers = file.nodes.filter((n) => !laned || n.lane === lane)
+  const base = anchor && (!opts.lane || opts.lane === anchor.lane) ? L.rel.get(anchor.id)! : undefined
+  const x = base ? base.x + COL_W : peers.length ? Math.max(...peers.map((n) => L.rel.get(n.id)!.x)) + COL_W : PAD
+  const y = base ? base.y : laned ? (LANE_H - NODE_H) / 2 : PAD
+  const position = freeSpot(file, lane, { x, y })
+  const step: Step = { id, type, label, lane, position }
+  const edges = anchor && anchor.type !== 'end' ? [...file.edges, { id: nextEdgeId(file), source: anchor.id, target: id }] : file.edges
+  return { file: { ...file, nodes: [...file.nodes, step], edges }, id }
+}
+
+export function duplicateStep(file: ProcessFile, id: string): { file: ProcessFile; id: string } {
+  const s = file.nodes.find((n) => n.id === id)
+  if (!s) return { file, id }
+  const L = layout(file)
+  const r = L.rel.get(id)!
+  const copyId = uniqueId(file.nodes.map((n) => n.id), `${s.id}-copy`)
+  const copy: Step = { ...s, id: copyId, label: `${s.label} (copy)`, position: freeSpot(file, s.lane, { x: r.x + 24, y: r.y }) }
+  const at = file.nodes.findIndex((n) => n.id === id)
+  const nodes = [...file.nodes.slice(0, at + 1), copy, ...file.nodes.slice(at + 1)]
+  return { file: { ...file, nodes }, id: copyId }
+}
+
+/** Removes a step and every link that touches it. */
+export function deleteStep(file: ProcessFile, id: string): ProcessFile {
+  return {
+    ...file,
+    nodes: file.nodes.filter((n) => n.id !== id),
+    edges: file.edges.filter((e) => e.source !== id && e.target !== id),
+  }
+}
+
 /** A drag on the canvas, written back as lane plus lane-relative position. */
 export function moveStep(file: ProcessFile, id: string, at: Point): ProcessFile {
-  const all = bands(file)
-  if (!all.length) {
-    return updateStep(file, id, (s) => ({ ...s, position: { x: Math.round(at.x), y: Math.round(at.y) } }))
-  }
-  const index = Math.min(all.length - 1, Math.max(0, Math.floor((at.y + NODE_H / 2) / LANE_H)))
-  const band = all[index]
-  const position = {
-    x: Math.max(4, Math.round(at.x - LABEL_W)),
-    y: Math.min(LANE_H - NODE_H - 4, Math.max(4, Math.round(at.y - band.y))),
-  }
+  const L = layout(file)
+  const band = bandAt(L, at.y + NODE_H / 2)
+  if (!band) return updateStep(file, id, (s) => ({ ...s, position: round(at) }))
+  const position = round({
+    x: Math.max(4, at.x - LABEL_W),
+    y: Math.min(Math.max(4, band.h - NODE_H - 4), Math.max(4, at.y - band.y)),
+  })
   return updateStep(file, id, (s) => ({ ...s, lane: band.id, position }))
 }
 
 export function changeLane(file: ProcessFile, id: string, lane: string | undefined): ProcessFile {
-  const at = placements(file).get(id)!
-  const position = { x: Math.max(4, at.x - LABEL_W), y: (LANE_H - NODE_H) / 2 }
+  const r = layout(file).rel.get(id)
+  if (!r) return file
+  const position = freeSpot(file, lane, { x: Math.max(4, r.x), y: (LANE_H - NODE_H) / 2 }, id)
   return updateStep(file, id, (s) => ({ ...s, lane, position }))
 }
 
-export function lettersFor(step: Step, role: string): Letter[] {
-  return LETTERS.filter((l) => step.raci?.[l]?.includes(role))
+export function setStepType(file: ProcessFile, id: string, type: string): ProcessFile {
+  return updateStep(file, id, (s) => ({ ...s, type }))
 }
+
+// ---- links ----
+
+export function addLink(file: ProcessFile, source: string, target: string, label?: string): ProcessFile {
+  if (source === target || file.edges.some((e) => e.source === source && e.target === target)) return file
+  if (!file.nodes.some((n) => n.id === source) || !file.nodes.some((n) => n.id === target)) return file
+  return { ...file, edges: [...file.edges, { id: nextEdgeId(file), source, target, ...(label ? { label } : {}) }] }
+}
+
+export function updateLink(file: ProcessFile, id: string, patch: Partial<Pick<Link, 'label' | 'condition'>>): ProcessFile {
+  return {
+    ...file,
+    edges: file.edges.map((e) => {
+      if (e.id !== id) return e
+      const next = { ...e, ...patch }
+      if (!next.label) delete next.label
+      if (!next.condition) delete next.condition
+      return next
+    }),
+  }
+}
+
+export const deleteLink = (file: ProcessFile, id: string): ProcessFile => ({ ...file, edges: file.edges.filter((e) => e.id !== id) })
+
+export function reverseLink(file: ProcessFile, id: string): ProcessFile {
+  const e = file.edges.find((x) => x.id === id)
+  if (!e || file.edges.some((x) => x.source === e.target && x.target === e.source)) return file
+  return { ...file, edges: file.edges.map((x) => (x.id === id ? { ...x, source: x.target, target: x.source } : x)) }
+}
+
+// ---- RACI ----
+
+export const lettersFor = (step: Step, role: string): Letter[] => LETTERS.filter((l) => step.raci?.[l]?.includes(role))
 
 export function setLetters(step: Step, role: string, letters: Letter[]): Step {
   const raci: Raci = {}
@@ -134,75 +178,266 @@ const CYCLE: Letter[][] = [[], ['R'], ['A'], ['A', 'R'], ['C'], ['I']]
 
 /** The value a matrix cell takes when tapped. */
 export function nextLetters(current: Letter[]): Letter[] {
-  const at = CYCLE.findIndex((c) => c.join() === current.join())
+  const at = CYCLE.findIndex((c) => c.join() === [...current].sort().join())
   return at < 0 ? [] : CYCLE[(at + 1) % CYCLE.length]
 }
 
-export function warnings(file: ProcessFile): Map<string, string[]> {
-  const out = new Map<string, string[]>()
-  for (const s of file.nodes) {
-    if (s.type !== 'task') continue
-    const list: string[] = []
-    const a = s.raci?.A?.length ?? 0
-    const r = s.raci?.R ?? []
-    if (a === 0) list.push('No Accountable')
-    if (a > 1) list.push('More than one Accountable')
-    if (r.length === 0) list.push('No Responsible')
-    const lane = file.lanes?.find((l) => l.id === s.lane)
-    if (lane?.roles?.length && r.some((id) => !lane.roles!.includes(id))) list.push('Responsible role is outside this lane')
-    if (list.length) out.set(s.id, list)
-  }
+export function toggleLetter(step: Step, role: string, letter: Letter): Step {
+  const now = lettersFor(step, role)
+  return setLetters(step, role, now.includes(letter) ? now.filter((x) => x !== letter) : [...now, letter])
+}
+
+/** How many steps each role is R, A, C or I on. */
+export function tally(file: ProcessFile): Map<string, Record<Letter, number>> {
+  const out = new Map<string, Record<Letter, number>>(file.roles.map((r) => [r.id, { A: 0, R: 0, C: 0, I: 0 }]))
+  for (const s of file.nodes) for (const l of LETTERS) for (const r of s.raci?.[l] ?? []) if (out.has(r)) out.get(r)![l]++
   return out
 }
 
-export const STEP_TYPES = ['task', 'decision', 'start', 'end'] as const
+// ---- roles ----
 
-function freshId(taken: Set<string>, prefix: string): string {
-  let n = taken.size + 1
-  while (taken.has(`${prefix}${n}`)) n++
-  return `${prefix}${n}`
+export function addRole(file: ProcessFile, name: string, department?: string): { file: ProcessFile; id: string } {
+  const id = uniqueId(file.roles.map((r) => r.id), slug(name, 'role'))
+  const role: Role = { id, name: name.trim() || 'New role', ...(department?.trim() ? { department: department.trim() } : {}) }
+  return { file: { ...file, roles: [...file.roles, role] }, id }
 }
 
-/** A new step at the end of the given lane (or the first lane). */
-export function addStep(file: ProcessFile, type: string, lane?: string): { file: ProcessFile; id: string } {
-  const id = freshId(new Set(file.nodes.map((n) => n.id)), 'step')
-  const target = lane ?? file.lanes?.[0]?.id
-  const inLane = placements(file)
-  const right = Math.max(0, ...file.nodes.filter((n) => n.lane === target).map((n) => (inLane.get(n.id)?.x ?? 0) + NODE_W + 36 - (target ? LABEL_W : 0)))
-  const step: Step = {
-    id,
-    type,
-    label: type === 'task' ? 'New step' : type[0].toUpperCase() + type.slice(1),
-    lane: target,
-    position: { x: Math.max(PAD, right), y: (LANE_H - NODE_H) / 2 },
-  }
-  return { file: { ...file, nodes: [...file.nodes, step] }, id }
-}
-
-/** Removes a step and every link that touches it. */
-export function deleteStep(file: ProcessFile, id: string): ProcessFile {
+export function updateRole(file: ProcessFile, id: string, patch: Partial<Pick<Role, 'name' | 'department'>>): ProcessFile {
   return {
     ...file,
-    nodes: file.nodes.filter((n) => n.id !== id),
-    edges: file.edges.filter((e) => e.source !== id && e.target !== id),
+    roles: file.roles.map((r) => {
+      if (r.id !== id) return r
+      const next = { ...r, ...patch }
+      if (!next.department?.trim()) delete next.department
+      return next
+    }),
   }
 }
 
-export function addLink(file: ProcessFile, source: string, target: string): ProcessFile {
-  if (source === target || file.edges.some((e) => e.source === source && e.target === target)) return file
-  const id = freshId(new Set(file.edges.map((e) => e.id)), 'link')
-  return { ...file, edges: [...file.edges, { id, source, target }] }
+/** Removes a role from the list, from every assignment and from every lane. */
+export function deleteRole(file: ProcessFile, id: string): ProcessFile {
+  return {
+    ...file,
+    roles: file.roles.filter((r) => r.id !== id),
+    lanes: file.lanes?.map((l) => (l.roles ? { ...l, roles: l.roles.filter((r) => r !== id) } : l)),
+    nodes: file.nodes.map((n) => {
+      if (!n.raci) return n
+      let s = n
+      for (const l of LETTERS) if (n.raci[l]?.includes(id)) s = setLetters(s, id, lettersFor(s, id).filter((x) => x !== l))
+      return s
+    }),
+  }
 }
 
-export function deleteLink(file: ProcessFile, id: string): ProcessFile {
-  return { ...file, edges: file.edges.filter((e) => e.id !== id) }
+function moveItem<T>(list: T[], index: number, delta: number): T[] {
+  const to = index + delta
+  if (index < 0 || to < 0 || to >= list.length) return list
+  const next = [...list]
+  next.splice(to, 0, next.splice(index, 1)[0])
+  return next
 }
 
-export function setLinkLabel(file: ProcessFile, id: string, label: string): ProcessFile {
-  return { ...file, edges: file.edges.map((e) => (e.id === id ? { ...e, label: label || undefined } : e)) }
+export function moveRole(file: ProcessFile, id: string, delta: number): ProcessFile {
+  const roles = moveItem(file.roles, file.roles.findIndex((r) => r.id === id), delta)
+  return roles === file.roles ? file : { ...file, roles }
 }
 
-/** Structural problems in a process file that the canvas cannot cope with. Empty means loadable. */
+// ---- lanes ----
+
+export function addLane(file: ProcessFile, name: string, roles?: string[]): { file: ProcessFile; id: string } {
+  const id = uniqueId((file.lanes ?? []).map((l) => l.id), slug(name, 'lane'))
+  const lane: Lane = { id, name: name.trim() || 'New lane', ...(roles ? { roles } : {}) }
+  if (file.lanes?.length) return { file: { ...file, lanes: [...file.lanes, lane] }, id }
+  // the first lane takes every existing step
+  const first = { ...file, lanes: [lane], nodes: file.nodes.map((n) => ({ ...n, lane: id, position: undefined })) }
+  return { file: tidy(first), id }
+}
+
+export function updateLane(file: ProcessFile, id: string, patch: Partial<Pick<Lane, 'name' | 'roles'>>): ProcessFile {
+  return {
+    ...file,
+    lanes: file.lanes?.map((l) => {
+      if (l.id !== id) return l
+      const next = { ...l, ...patch }
+      if (!next.roles?.length) delete next.roles
+      return next
+    }),
+  }
+}
+
+export function setLaneColor(file: ProcessFile, id: string, color: string | undefined): ProcessFile {
+  return {
+    ...file,
+    lanes: file.lanes?.map((l) => {
+      if (l.id !== id) return l
+      const metadata = { ...l.metadata }
+      if (color) metadata.color = color
+      else delete metadata.color
+      return { ...l, metadata: Object.keys(metadata).length ? metadata : undefined }
+    }),
+  }
+}
+
+/** Removes a lane; its steps go to `to`, or to "No lane". */
+export function deleteLane(file: ProcessFile, id: string, to?: string): ProcessFile {
+  let next: ProcessFile = { ...file, lanes: file.lanes?.filter((l) => l.id !== id) }
+  for (const n of file.nodes) if (n.lane === id) next = changeLane({ ...next, nodes: next.nodes.map((m) => (m.id === n.id ? { ...m, lane: to && to !== id ? to : undefined } : m)) }, n.id, to && to !== id ? to : undefined)
+  if (!next.lanes?.length) {
+    const { lanes: _gone, ...rest } = next
+    return tidy({ ...rest, nodes: rest.nodes.map((n) => ({ ...n, lane: undefined, position: undefined })) })
+  }
+  return next
+}
+
+export function moveLane(file: ProcessFile, id: string, delta: number): ProcessFile {
+  if (!file.lanes) return file
+  const lanes = moveItem(file.lanes, file.lanes.findIndex((l) => l.id === id), delta)
+  return lanes === file.lanes ? file : { ...file, lanes }
+}
+
+// ---- layout tools ----
+
+/** Writes a clean layout (columns by flow, stacked rows in a lane) into every step. */
+export function tidy(file: ProcessFile): ProcessFile {
+  const bare = { ...file, nodes: file.nodes.map((n) => ({ ...n, position: undefined })) }
+  const L = layout(bare)
+  return { ...file, nodes: file.nodes.map((n) => ({ ...n, position: round(L.rel.get(n.id)!) })) }
+}
+
+/** Rebuilds the lanes from the roles: one lane per role, or one per department. Returns the same file if no step has a role. */
+export function regroup(file: ProcessFile, by: 'role' | 'department'): ProcessFile {
+  const role = new Map(file.roles.map((r) => [r.id, r]))
+  const label = (r: Role) => (by === 'role' ? r.name : r.department?.trim() || r.name)
+  const owner = (s: Step) => {
+    const id = s.raci?.R?.find((x) => role.has(x)) ?? s.raci?.A?.find((x) => role.has(x))
+    return id ? label(role.get(id)!) : undefined
+  }
+  const laneOf = new Map<string, string>()
+  for (const s of file.nodes) {
+    const o = owner(s)
+    if (o) laneOf.set(s.id, o)
+  }
+  if (!laneOf.size) return file
+  // steps without an owner (start, end, decisions) follow the step before them, or else the one after
+  const near = (id: string, dir: 'in' | 'out') => file.edges.filter((e) => (dir === 'in' ? e.target : e.source) === id).map((e) => (dir === 'in' ? e.source : e.target))
+  for (let pass = 0; pass < file.nodes.length; pass++) {
+    let changed = false
+    for (const s of file.nodes) {
+      if (laneOf.has(s.id)) continue
+      const from = [...near(s.id, 'in'), ...near(s.id, 'out')].find((x) => laneOf.has(x))
+      if (from) {
+        laneOf.set(s.id, laneOf.get(from)!)
+        changed = true
+      }
+    }
+    if (!changed) break
+  }
+  const names: string[] = []
+  for (const r of file.roles) if ([...laneOf.values()].includes(label(r)) && !names.includes(label(r))) names.push(label(r))
+  for (const v of laneOf.values()) if (!names.includes(v)) names.push(v)
+  const ids = new Map<string, string>()
+  for (const n of names) ids.set(n, uniqueId(ids.values(), slug(n, 'lane')))
+  const lanes: Lane[] = names.map((n) => ({
+    id: ids.get(n)!,
+    name: n,
+    roles: file.roles.filter((r) => label(r) === n).map((r) => r.id),
+  }))
+  const fallback = lanes[0].id
+  const nodes = file.nodes.map((s) => ({ ...s, lane: ids.get(laneOf.get(s.id) ?? '') ?? fallback }))
+  return tidy({ ...file, lanes, nodes })
+}
+
+/** Steps in flow order (by column, then file order). */
+export function flowOrder(file: ProcessFile): Step[] {
+  const col = columns(file)
+  return file.nodes.map((n, i) => ({ n, i })).sort((a, b) => (col.get(a.n.id)! - col.get(b.n.id)!) || a.i - b.i).map((x) => x.n)
+}
+
+export const raciSteps = (file: ProcessFile) => file.nodes.filter(hasRaci)
+
+// ---- files ----
+
+const KEYS = {
+  file: ['$schema', 'schemaVersion', 'id', 'name', 'description', 'roles', 'lanes', 'nodes', 'edges', 'metadata'],
+  role: ['id', 'name', 'department', 'metadata'],
+  lane: ['id', 'name', 'roles', 'metadata'],
+  node: ['id', 'type', 'label', 'lane', 'position', 'description', 'sla', 'notes', 'raci', 'metadata'],
+  edge: ['id', 'source', 'target', 'label', 'condition', 'metadata'],
+}
+
+function ordered(o: object, keys: string[]): Record<string, unknown> {
+  const src = o as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  for (const k of keys) if (src[k] !== undefined) out[k] = src[k]
+  for (const k of Object.keys(src)) if (!(k in out) && src[k] !== undefined) out[k] = src[k]
+  return out
+}
+
+/** The file as text: stable key order so version-control diffs show only real changes. */
+export function serialize(file: ProcessFile): string {
+  const out = ordered(file, KEYS.file)
+  out.roles = file.roles.map((r) => ordered(r, KEYS.role))
+  if (file.lanes) out.lanes = file.lanes.map((l) => ordered(l, KEYS.lane))
+  out.nodes = file.nodes.map((n) => {
+    const node = ordered(n, KEYS.node)
+    if (n.position) node.position = { x: n.position.x, y: n.position.y }
+    if (n.raci) node.raci = ordered(n.raci, ['R', 'A', 'C', 'I'])
+    return node
+  })
+  out.edges = file.edges.map((e) => ordered(e, KEYS.edge))
+  return JSON.stringify(out, null, 2) + '\n'
+}
+
+// ---- reading files ----
+
+/** Problems in the shape of parsed JSON: wrong types, bad ids, missing fields. */
+export function shapeProblems(data: unknown): string[] {
+  const out: string[] = []
+  const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+  const id = (v: unknown, what: string) => {
+    if (typeof v !== 'string' || !ID_PATTERN.test(v)) out.push(`${what} needs an id of letters, digits, - or _ that starts with a letter (got ${JSON.stringify(v)})`)
+  }
+  if (!isObj(data)) return ['Not a process file']
+  if (data.schemaVersion === undefined) out.push('Missing schemaVersion')
+  else if (data.schemaVersion !== 1) out.push(`Unsupported schemaVersion ${JSON.stringify(data.schemaVersion)} (this app reads version 1)`)
+  id(data.id, 'The process')
+  for (const key of ['roles', 'nodes', 'edges'] as const) if (!Array.isArray(data[key])) out.push(`"${key}" must be a list`)
+  if (data.lanes !== undefined && !Array.isArray(data.lanes)) out.push('"lanes" must be a list')
+  const list = (key: string) => (Array.isArray(data[key]) ? (data[key] as unknown[]) : [])
+  list('roles').forEach((r, i) => {
+    if (!isObj(r)) return void out.push(`Role ${i + 1} is not an object`)
+    id(r.id, `Role ${i + 1}`)
+    if (typeof r.name !== 'string' || !r.name) out.push(`Role "${String(r.id)}" needs a name`)
+  })
+  list('lanes').forEach((l, i) => {
+    if (!isObj(l)) return void out.push(`Lane ${i + 1} is not an object`)
+    id(l.id, `Lane ${i + 1}`)
+    if (typeof l.name !== 'string' || !l.name) out.push(`Lane "${String(l.id)}" needs a name`)
+    if (l.roles !== undefined && !(Array.isArray(l.roles) && l.roles.every((x) => typeof x === 'string'))) out.push(`Lane "${String(l.id)}" roles must be a list of role ids`)
+  })
+  list('nodes').forEach((n, i) => {
+    if (!isObj(n)) return void out.push(`Step ${i + 1} is not an object`)
+    id(n.id, `Step ${i + 1}`)
+    const name = `Step "${String(n.id)}"`
+    if (typeof n.type !== 'string' || !(['start', 'task', 'decision', 'end'].includes(n.type) || /^x-[A-Za-z0-9_-]+$/.test(n.type))) out.push(`${name} has an unknown type ${JSON.stringify(n.type)}`)
+    if (typeof n.label !== 'string') out.push(`${name} needs a label`)
+    if (n.lane !== undefined && typeof n.lane !== 'string') out.push(`${name} lane must be a lane id`)
+    if (n.position !== undefined && !(isObj(n.position) && typeof n.position.x === 'number' && typeof n.position.y === 'number')) out.push(`${name} position must be {x, y} numbers`)
+    for (const k of ['description', 'sla', 'notes']) if (n[k] !== undefined && typeof n[k] !== 'string') out.push(`${name} ${k} must be text`)
+    if (n.raci !== undefined) {
+      if (!isObj(n.raci)) out.push(`${name} raci must be an object`)
+      else for (const l of LETTERS) if (n.raci[l] !== undefined && !(Array.isArray(n.raci[l]) && (n.raci[l] as unknown[]).every((x) => typeof x === 'string'))) out.push(`${name} raci.${l} must be a list of role ids`)
+    }
+  })
+  list('edges').forEach((e, i) => {
+    if (!isObj(e)) return void out.push(`Link ${i + 1} is not an object`)
+    id(e.id, `Link ${i + 1}`)
+    if (typeof e.source !== 'string' || typeof e.target !== 'string') out.push(`Link "${String(e.id)}" needs a source and a target`)
+  })
+  return out
+}
+
+/** Duplicate ids and references to things that are not there. Empty means the canvas can show it. */
 export function integrity(file: ProcessFile): string[] {
   const out: string[] = []
   const dupes = (items: { id: string }[], what: string) => {
@@ -225,28 +460,35 @@ export function integrity(file: ProcessFile): string[] {
   }
   for (const n of file.nodes) {
     if (n.lane && !lanes.has(n.lane)) out.push(`Step "${n.id}" is in missing lane "${n.lane}"`)
-    for (const l of LETTERS) {
-      for (const r of n.raci?.[l] ?? []) if (!roles.has(r)) out.push(`Step "${n.id}" ${l} uses missing role "${r}"`)
-    }
+    for (const l of LETTERS) for (const r of n.raci?.[l] ?? []) if (!roles.has(r)) out.push(`Step "${n.id}" ${l} uses missing role "${r}"`)
   }
-  for (const l of file.lanes ?? []) {
-    for (const r of l.roles ?? []) if (!roles.has(r)) out.push(`Lane "${l.id}" lists missing role "${r}"`)
-  }
+  for (const l of file.lanes ?? []) for (const r of l.roles ?? []) if (!roles.has(r)) out.push(`Lane "${l.id}" lists missing role "${r}"`)
   return out
+}
+
+const summarize = (list: string[]) => list.slice(0, 5).join('. ') + (list.length > 5 ? ` (and ${list.length - 5} more)` : '')
+
+/** Checks parsed JSON and returns it as a process file. Throws an Error with a readable message. */
+export function checkProcess(data: unknown): ProcessFile {
+  const shape = shapeProblems(data)
+  if (shape.length) throw new Error(summarize(shape))
+  const file = data as ProcessFile
+  const refs = integrity(file)
+  if (refs.length) throw new Error(summarize(refs))
+  return file
 }
 
 /** Parses a .raci.json text. Throws an Error with a readable message. */
 export function parseProcess(text: string): ProcessFile {
   let data: unknown
-  try { data = JSON.parse(text) } catch { throw new Error('Not valid JSON') }
-  const f = data as Partial<ProcessFile> | null
-  if (!f || typeof f !== 'object') throw new Error('Not a process file')
-  if (f.schemaVersion !== 1) throw new Error('Unsupported or missing schemaVersion (expected 1)')
-  if (typeof f.id !== 'string' || !Array.isArray(f.roles) || !Array.isArray(f.nodes) || !Array.isArray(f.edges)) {
-    throw new Error('Needs id, roles, nodes and edges')
+  try {
+    data = JSON.parse(text)
+  } catch {
+    throw new Error('Not valid JSON')
   }
-  const file = f as ProcessFile
-  const problems = integrity(file)
-  if (problems.length) throw new Error(problems.slice(0, 5).join('. ') + (problems.length > 5 ? ` (and ${problems.length - 5} more)` : ''))
-  return file
+  return checkProcess(data)
+}
+
+export function blankProcess(name = 'New process'): ProcessFile {
+  return { schemaVersion: 1, id: slug(name, 'process'), name, roles: [], nodes: [], edges: [] }
 }
