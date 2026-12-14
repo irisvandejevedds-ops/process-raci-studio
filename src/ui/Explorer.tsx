@@ -137,7 +137,7 @@ export function Explorer(props: {
   return (
     <aside className="explorer" aria-label="Files">
       <div className="explorer-head">
-        <Menu label="Change where processes are kept" items={workspaceItems} className="workspace" icon={adapter?.kind === 'github' ? 'github' : adapter?.kind === 'local' ? 'folder' : 'globe'}
+        <Menu label="Change where processes are kept" items={workspaceItems} className="btn workspace" icon={adapter?.kind === 'github' ? 'github' : adapter?.kind === 'local' ? 'folder' : 'globe'}
           text={adapter?.label ?? 'Loading…'} caret />
         <div className="explorer-actions">
           <button className="icon-btn" title="New process" aria-label="New process" onClick={() => props.onNew()}><Icon name="plus" /></button>

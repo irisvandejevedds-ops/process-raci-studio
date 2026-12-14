@@ -16,6 +16,8 @@ export interface CanvasApi {
   center(id: string): void
   /** pans only when the step is out of view or near the edge */
   reveal(id: string): void
+  /** puts the keyboard focus on the step, so the shortcuts work on it */
+  focusStep(id: string): void
 }
 
 export interface CanvasProps {
@@ -166,6 +168,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
   const flow = useReactFlow()
   const box = useRef<HTMLDivElement>(null)
   const [dropLane, setDropLane] = useState<number>()
+  const [connecting, setConnecting] = useState(false)
   const graph = useMemo(
     () => flowGraph(props, dropLane),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -178,15 +181,20 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
   }, [graph, setNodes])
 
   const start = useCallback(() => {
-    if (wide) {
-      flow.fitView({ padding: 0.06, maxZoom: 1.1 })
+    const el = box.current
+    const w = el?.clientWidth ?? 800
+    const h = el?.clientHeight ?? 500
+    if (!wide) {
+      // on a phone keep the labels readable and let the person pan
+      const zoom = Math.min(0.7, Math.max(0.5, (h - 16) / Math.max(graph.L.height, 1)))
+      flow.setViewport({ x: 6, y: 8, zoom })
       return
     }
-    // on a phone keep the labels readable and let the person pan
-    const height = box.current?.clientHeight ?? 400
-    const zoom = Math.min(0.7, Math.max(0.5, (height - 16) / Math.max(graph.L.height, 1)))
-    flow.setViewport({ x: 6, y: 8, zoom })
-  }, [flow, wide, graph.L.height])
+    const fit = Math.min((w - 32) / Math.max(graph.L.width, 1), (h - 32) / Math.max(graph.L.height, 1))
+    // fit everything when that is still readable; otherwise show the start at a readable size and let the person pan
+    if (fit >= 0.8) flow.fitView({ padding: 0.06, maxZoom: 1.1 })
+    else flow.setViewport({ x: 16, y: Math.max(16, (h - graph.L.height * 0.8) / 2), zoom: 0.8 })
+  }, [flow, wide, graph.L.height, graph.L.width])
 
   const first = useRef(true)
   useEffect(() => {
@@ -219,6 +227,11 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
         const top = at.y * zoom + y
         if (left < m || top < m || left + NODE_W * zoom > el.clientWidth - m || top + NODE_H * zoom > el.clientHeight - m) center(id)
       },
+      focusStep: (id) => {
+        const node = [...(box.current?.querySelectorAll<HTMLElement>('.react-flow__node-step') ?? [])].find((n) => n.dataset.id === id)
+        if (node) node.focus({ preventScroll: true })
+        else (document.activeElement as HTMLElement | null)?.blur()
+      },
     }
   }, [flow, graph.L])
 
@@ -228,6 +241,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
   }
 
   const drop: OnConnectEnd = (event, state) => {
+    setConnecting(false)
     // a link let go over empty space starts a new step there
     if (state.isValid || !state.fromNode) return
     const e = event as MouseEvent & TouchEvent
@@ -243,7 +257,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
   return (
     <Actions.Provider value={actions}>
       <div
-        className="canvas"
+        className={`canvas${connecting ? ' connecting' : ''}`}
         ref={box}
         onKeyDownCapture={(e) => {
           // arrow keys are for walking through the process (handled by the app), not for nudging a step
@@ -275,6 +289,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
           }}
           onInit={start}
           onConnect={(c: Connection) => c.source && c.target && props.onConnect(c.source, c.target)}
+          onConnectStart={() => setConnecting(true)}
           onConnectEnd={drop}
           connectionMode={ConnectionMode.Loose}
           connectionRadius={34}

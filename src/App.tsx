@@ -55,14 +55,19 @@ function Shell() {
   const [selection, setSelection] = useState<Selection>(null)
   const [tab, setTab] = useState<Tab>('matrix')
   const [focusRole, setFocusRole] = useState<string>()
-  const [focusTick, setFocusTick] = useState(0)
+  // one-shot request to put the cursor in the name field of a step or link ("step:id" / "link:id")
+  const [focusReq, setFocusReq] = useState<string | null>(null)
   const [dialog, setDialog] = useState<Dlg | null>(null)
 
   const file = s.file
   const issues = useMemo<Issue[]>(() => (s.open ? validate(file, settings.rules) : []), [s.open, file, settings.rules])
   const issuesByStep = useMemo(() => byStep(issues), [issues])
   const roleNames = useMemo(() => new Map(file.roles.map((r) => [r.id, r.name])), [file.roles])
-  const explorer = settings.drawer ?? wide
+  const roomy = useWide(1500)
+  const [overlay, setOverlay] = useState(false)
+  // beside the diagram on wide screens (open by default only when there is room), over it on a phone
+  const explorer = wide ? settings.drawer ?? roomy : overlay
+  const toggleFiles = () => (wide ? set({ drawer: !explorer }) : setOverlay((o) => !o))
   const panelOn = settings.panel
   const docKey = `${s.path ?? ''}|${file.id}`
   const selectedStep = selection?.kind === 'step' ? selection.id : undefined
@@ -73,6 +78,11 @@ function Shell() {
     setFocusRole(undefined)
     setTab((t) => (t === 'details' ? 'matrix' : t))
   }, [docKey, s.open])
+  // a pending "put the cursor in the name field" only applies to the thing it was asked for
+  useEffect(() => {
+    const now = selection ? `${selection.kind}:${selection.id}` : null
+    setFocusReq((r) => (r && r !== now ? null : r))
+  }, [selection])
   // things that disappeared (undo, delete) cannot stay selected
   useEffect(() => {
     if (selection?.kind === 'step' && !file.nodes.some((n) => n.id === selection.id)) setSelection(null)
@@ -92,7 +102,11 @@ function Shell() {
     if (sel) showPanel('details')
     else setTab((t) => (t === 'details' ? 'matrix' : t))
   }
-  const askName = () => setFocusTick((t) => t + 1)
+  const askName = (sel: NonNullable<Selection>) => setFocusReq(`${sel.kind}:${sel.id}`)
+  const backToDiagram = (sel: NonNullable<Selection>) => {
+    if (sel.kind === 'step') canvas.current?.focusStep(sel.id)
+    else (document.activeElement as HTMLElement | null)?.blur()
+  }
 
   const addAfter = (after?: string, type = 'task') => {
     const f = s.getFile()
@@ -101,7 +115,7 @@ function Shell() {
     s.edit(() => made.file)
     setSelection({ kind: 'step', id: made.id })
     showPanel('details')
-    askName()
+    askName({ kind: 'step', id: made.id })
     setTimeout(() => canvas.current?.reveal(made.id), 80)
   }
 
@@ -112,7 +126,7 @@ function Shell() {
     s.edit(() => moveStep(made.file, made.id, at))
     setSelection({ kind: 'step', id: made.id })
     showPanel('details')
-    askName()
+    askName({ kind: 'step', id: made.id })
   }
 
   const connect = (source: string, target: string) => {
@@ -121,9 +135,10 @@ function Shell() {
     if (next === f) return void kit.toast(source === target ? 'A step cannot link to itself.' : 'Those steps are already linked.', 'info')
     s.edit(() => next)
     if (f.nodes.find((n) => n.id === source)?.type === 'decision') {
-      setSelection({ kind: 'link', id: next.edges[next.edges.length - 1].id })
+      const link = { kind: 'link' as const, id: next.edges[next.edges.length - 1].id }
+      setSelection(link)
       showPanel('details')
-      askName()
+      askName(link)
     }
   }
 
@@ -145,7 +160,7 @@ function Shell() {
     s.edit(() => made.file)
     setSelection({ kind: 'step', id: made.id })
     showPanel('details')
-    askName()
+    askName({ kind: 'step', id: made.id })
   }
 
   const doTidy = () => {
@@ -195,7 +210,7 @@ function Shell() {
     { id: 'tab-matrix', label: 'Show the RACI table', icon: 'matrix', disabled: !open, run: () => showPanel('matrix') },
     { id: 'tab-problems', label: 'Show problems', icon: 'alert', disabled: !open, words: 'check validate', run: () => showPanel('problems') },
     { id: 'tab-json', label: 'Show the JSON', icon: 'file', disabled: !open, words: 'source text', run: () => showPanel('json') },
-    { id: 'files', label: explorer ? 'Hide the file list' : 'Show the file list', hint: 'B', icon: 'sidebar', run: () => set({ drawer: !explorer }) },
+    { id: 'files', label: explorer ? 'Hide the file list' : 'Show the file list', hint: 'B', icon: 'sidebar', run: toggleFiles },
     { id: 'panel', label: panelOn ? 'Hide the side panel' : 'Show the side panel', hint: 'M', icon: 'panel', run: () => set({ panel: !panelOn }) },
     { id: 'browser', label: 'Keep processes in this browser', icon: 'globe', words: 'workspace storage', run: () => void s.openBrowserStore() },
     { id: 'folder', label: 'Open a folder on this computer…', icon: 'folder', disabled: !supportsLocalFolders(), words: 'workspace storage disk local', run: () => void s.openFolder() },
@@ -252,12 +267,12 @@ function Shell() {
     if (!open) return
     if (k === 'n' && !inMatrixCell) (e.preventDefault(), addAfter())
     else if (k === 'f' && !inMatrixCell) (e.preventDefault(), canvas.current?.fit())
-    else if (k === 'b' && !inMatrixCell) (e.preventDefault(), set({ drawer: !explorer }))
+    else if (k === 'b' && !inMatrixCell) (e.preventDefault(), toggleFiles())
     else if (k === 'm' && !inMatrixCell) (e.preventDefault(), set({ panel: !panelOn }))
     else if ((e.key === 'Enter' || e.key === 'F2') && selection && !(e.target as HTMLElement | null)?.closest?.('button, a, summary')) {
       e.preventDefault()
       showPanel('details')
-      askName()
+      askName(selection)
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection && !inMatrixCell) {
       e.preventDefault()
       remove(selection)
@@ -336,7 +351,9 @@ function Shell() {
             file={file}
             selection={selection}
             issues={issues}
-            focusTick={focusTick}
+            focusReq={focusReq}
+            onFocused={() => setFocusReq(null)}
+            onLeave={backToDiagram}
             onEdit={edit}
             onSelect={(sel) => (setSelection(sel), sel?.kind === 'step' && canvas.current?.reveal(sel.id))}
             onDelete={remove}
@@ -365,7 +382,7 @@ function Shell() {
   return (
     <div className={`app${explorer ? ' with-explorer' : ''}`}>
       <header className="bar">
-        <button className="icon-btn" aria-label={explorer ? 'Hide the file list' : 'Show the file list'} aria-pressed={explorer} title="Files (B)" onClick={() => set({ drawer: !explorer })}><Icon name="sidebar" /></button>
+        <button className="icon-btn" aria-label={explorer ? 'Hide the file list' : 'Show the file list'} aria-pressed={explorer} title="Files (B)" onClick={toggleFiles}><Icon name="sidebar" /></button>
         <div className="doc">
           {open ? (
             <>
@@ -376,7 +393,7 @@ function Shell() {
                 onClick={() => (s.status === 'failed' || s.dirty) && void s.save()}
               >
                 <span className="status-dot" />
-                {status}
+                <span className="status-text">{status}</span>
               </button>
             </>
           ) : <span className="doc-title plain">Process RACI Studio</span>}
@@ -412,7 +429,7 @@ function Shell() {
       </header>
 
       <div className="body">
-        {explorer && !wide && <div className="scrim" onClick={() => set({ drawer: false })} />}
+        {explorer && !wide && <div className="scrim" onClick={() => setOverlay(false)} />}
         {explorer && (
           <Explorer
             s={s}
@@ -421,7 +438,7 @@ function Shell() {
             onNew={(folder) => setDialog({ kind: 'new', folder })}
             onImport={() => setDialog({ kind: 'import' })}
             onGitHub={(prefill) => setDialog({ kind: 'github', prefill })}
-            onClose={wide ? undefined : () => set({ drawer: false })}
+            onClose={wide ? undefined : () => setOverlay(false)}
           />
         )}
         <main className="work">
@@ -443,7 +460,7 @@ function Shell() {
                   onConnect={connect}
                   onCreate={create}
                   onAddAfter={(id) => addAfter(id)}
-                  onEditRequest={(sel) => (setSelection(sel), showPanel('details'), askName())}
+                  onEditRequest={(sel) => (setSelection(sel), showPanel('details'), askName(sel))}
                 />
                 {focusRole && (
                   <div className="focus-chip" role="status">
@@ -476,7 +493,7 @@ function Shell() {
               onFolder={(r) => void s.openFolder(r)}
               onGitHub={(p) => setDialog({ kind: 'github', prefill: p })}
               onBrowser={() => void s.openBrowserStore()}
-              onFiles={() => set({ drawer: true })}
+              onFiles={() => (wide ? set({ drawer: true }) : setOverlay(true))}
             />
           )}
         </main>

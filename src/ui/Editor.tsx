@@ -15,10 +15,17 @@ interface Common {
 const TYPE_LABEL: Record<string, string> = { task: 'Task', decision: 'Decision', start: 'Start', end: 'End' }
 const stepName = (file: ProcessFile, id: string) => file.nodes.find((n) => n.id === id)?.label || id
 
-export function Editor(props: Common & {
+interface Focus {
+  /** "step:id" or "link:id" when the cursor should go to that item's name field */
+  focusReq: string | null
+  onFocused(): void
+  /** Enter or Escape in a name field: hand the keyboard back to the diagram */
+  onLeave(sel: NonNullable<Selection>): void
+}
+
+export function Editor(props: Common & Focus & {
   selection: Selection
   issues: Issue[]
-  focusTick: number
   onDelete(sel: NonNullable<Selection>): void
   onDuplicate(id: string): void
   onAddAfter(id: string): void
@@ -48,10 +55,9 @@ export function Editor(props: Common & {
   )
 }
 
-function StepEditor(props: Common & {
+function StepEditor(props: Common & Focus & {
   step: Step
   issues: Issue[]
-  focusTick: number
   onDelete(sel: NonNullable<Selection>): void
   onDuplicate(id: string): void
   onAddAfter(id: string): void
@@ -60,11 +66,13 @@ function StepEditor(props: Common & {
   const { file, step } = props
   const name = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    if (props.focusTick) {
+    if (props.focusReq === `step:${step.id}`) {
       name.current?.focus()
       name.current?.select()
+      props.onFocused()
     }
-  }, [props.focusTick, step.id])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.focusReq, step.id])
 
   const change = (f: (s: Step) => Step, key?: string) => props.onEdit((file) => updateStep(file, step.id, f), key && `${step.id}:${key}`)
   const text = (key: 'description' | 'sla' | 'notes', value: string) => change((s) => ({ ...s, [key]: value || undefined }), key)
@@ -88,7 +96,15 @@ function StepEditor(props: Common & {
 
       <label className="field">
         <span>Step name</span>
-        <input ref={name} id="f-label" value={step.label} onChange={(e) => change((s) => ({ ...s, label: e.target.value }), 'label')} />
+        <input
+          ref={name}
+          id="f-label"
+          value={step.label}
+          onChange={(e) => change((s) => ({ ...s, label: e.target.value }), 'label')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === 'Escape') (e.preventDefault(), props.onLeave({ kind: 'step', id: step.id }))
+          }}
+        />
       </label>
 
       {mine.length > 0 && (
@@ -210,12 +226,16 @@ function StepEditor(props: Common & {
   )
 }
 
-function LinkEditor(props: Common & { link: Link; focusTick: number; onDelete(sel: NonNullable<Selection>): void }) {
+function LinkEditor(props: Common & Focus & { link: Link; onDelete(sel: NonNullable<Selection>): void }) {
   const { file, link } = props
   const label = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    if (props.focusTick) label.current?.focus()
-  }, [props.focusTick, link.id])
+    if (props.focusReq === `link:${link.id}`) {
+      label.current?.focus()
+      props.onFocused()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.focusReq, link.id])
   const set = (patch: Partial<Pick<Link, 'label' | 'condition'>>, key: string) => props.onEdit((f) => updateLink(f, link.id, patch), `link:${link.id}:${key}`)
   return (
     <div className="editor" aria-label="Link details">
@@ -232,7 +252,17 @@ function LinkEditor(props: Common & { link: Link; focusTick: number; onDelete(se
       </p>
       <label className="field">
         <span>Label</span>
-        <input ref={label} id="f-link-label" list="branch-labels" placeholder="Yes, No…" value={link.label ?? ''} onChange={(e) => set({ label: e.target.value }, 'label')} />
+        <input
+          ref={label}
+          id="f-link-label"
+          list="branch-labels"
+          placeholder="Yes, No…"
+          value={link.label ?? ''}
+          onChange={(e) => set({ label: e.target.value }, 'label')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === 'Escape') (e.preventDefault(), props.onLeave({ kind: 'link', id: link.id }))
+          }}
+        />
       </label>
       <label className="field">
         <span>Condition</span>

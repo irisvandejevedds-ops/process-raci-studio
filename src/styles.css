@@ -177,10 +177,10 @@ legend { font-size: 0.86rem; font-weight: 600; color: var(--muted); padding: 0 6
 
 /* ---------- file list ---------- */
 
-.explorer { width: 272px; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-right: 1px solid var(--line); }
+.explorer { width: 280px; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-right: 1px solid var(--line); }
 .explorer-head { display: flex; align-items: center; gap: 2px; padding: 8px 8px 4px; }
-.explorer .workspace { flex: 1; min-width: 0; justify-content: flex-start; font-weight: 600; overflow: hidden; }
-.explorer .workspace span { overflow: hidden; text-overflow: ellipsis; }
+.explorer .workspace { flex: 1; min-width: 0; justify-content: flex-start; font-weight: 600; overflow: hidden; padding: 0 8px; }
+.explorer .workspace span { overflow: hidden; text-overflow: ellipsis; flex: 1; text-align: left; }
 .explorer-actions { display: flex; flex: none; }
 .close-drawer { display: none; }
 .explorer-detail { padding: 0 12px 6px; font-size: 0.82rem; color: var(--muted); }
@@ -490,9 +490,10 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
   .bar .btn { padding: 0 10px; }
   .hide-narrow { display: none !important; }
   .show-narrow-inline { display: inline; }
-  .doc-title { font-size: 1rem; max-width: 18ch; }
+  .doc-title { font-size: 1rem; max-width: 24ch; }
+  .bar .sep { display: none; }
   .status { padding: 3px 4px; }
-  .status-text-narrow { display: none; }
+  .status-text { display: none; }
   .explorer { position: absolute; z-index: 30; left: 0; top: 0; bottom: 0; width: min(86vw, 320px); box-shadow: var(--shadow); }
   .close-drawer { display: inline-flex; }
   .scrim { display: block; position: absolute; inset: 0; z-index: 25; background: rgba(8, 14, 20, 0.4); }
