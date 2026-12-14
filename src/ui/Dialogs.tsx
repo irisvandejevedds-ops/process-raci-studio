@@ -95,7 +95,9 @@ export function NewDialog(props: { folder?: string; onCreate(t: Template, name: 
   const [name, setName] = useState('')
   const [tpl, setTpl] = useState(TEMPLATES[0].id)
   const input = useRef<HTMLInputElement>(null)
-  useEffect(() => input.current?.focus(), [])
+  useEffect(() => {
+    input.current?.focus()
+  }, [])
   const chosen = TEMPLATES.find((t) => t.id === tpl)!
   const go = () => {
     props.onCreate(chosen, name.trim() || 'New process', props.folder ?? '')

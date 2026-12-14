@@ -10,7 +10,9 @@ type Edit = (fn: (f: ProcessFile) => ProcessFile, key?: string) => void
 /** A name that cannot be emptied: the file would not open again without it. */
 function NameInput(props: { value: string; label: string; placeholder?: string; onCommit(v: string): void }) {
   const [text, setText] = useState(props.value)
-  useEffect(() => setText(props.value), [props.value])
+  useEffect(() => {
+    setText(props.value)
+  }, [props.value])
   return (
     <input
       aria-label={props.label}

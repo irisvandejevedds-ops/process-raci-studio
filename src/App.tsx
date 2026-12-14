@@ -310,7 +310,7 @@ function Shell() {
   ]
 
   const problemCount = issues.length
-  const status = statusText(s)
+  const status = statusText(s, settings.autosave)
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault()
     const move = (ev: PointerEvent) => set({ panelWidth: Math.round(Math.max(320, Math.min(760, window.innerWidth - ev.clientX))) })
@@ -549,7 +549,9 @@ function Welcome(props: {
 }) {
   const [folders, setFolders] = useState<RecentFolder[]>([])
   const repos = savedConnections()
-  useEffect(() => void recentFolders().then(setFolders), [])
+  useEffect(() => {
+    void recentFolders().then(setFolders)
+  }, [])
   return (
     <div className="welcome">
       <div className="welcome-card">

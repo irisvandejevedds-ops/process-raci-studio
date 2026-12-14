@@ -15,6 +15,8 @@ export function Dialog(props: { title: string; onClose: () => void; children: Re
     const closed = () => alive && onClose.current()
     d.addEventListener('close', closed)
     if (!d.open) d.showModal()
+    // React's autoFocus runs before the dialog is open and is lost, so a field asks for focus with data-autofocus instead
+    d.querySelector<HTMLElement>('[data-autofocus]')?.focus()
     return () => {
       alive = false
       d.removeEventListener('close', closed)
@@ -178,7 +180,7 @@ function ConfirmDialog({ o, done }: { o: ConfirmOptions; done: (v: string) => vo
       size="small"
       onClose={() => answer('cancel')}
       footer={o.actions.map((a) => (
-        <button key={a.value} className={`btn${a.primary ? ' primary' : ''}${a.danger ? ' danger' : ''}`} onClick={() => answer(a.value)} autoFocus={a.primary}>{a.label}</button>
+        <button key={a.value} className={`btn${a.primary ? ' primary' : ''}${a.danger ? ' danger' : ''}`} onClick={() => answer(a.value)} data-autofocus={a.primary || undefined}>{a.label}</button>
       ))}
     >
       {o.body}
@@ -272,3 +274,6 @@ export function download(name: string, data: string | Blob, mime = 'text/plain')
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 2000)
 }
+
+/** "1 step", "2 steps". */
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`

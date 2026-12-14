@@ -11,7 +11,7 @@ import { parseRepo, savedConnections, type GitHubConfig, type SavedConnection } 
 import { describeError } from '../storage/types'
 import { Switch, Seg } from './Dialogs'
 import { Icon } from './icons'
-import { Dialog, copyText, download, useKit } from './kit'
+import { Dialog, copyText, download, plural, useKit } from './kit'
 
 // ---- import ----
 
@@ -58,19 +58,21 @@ export function ImportDialog(props: {
     if (!preview?.ok) return
     if (mode === 'merge' && props.open) {
       props.onMerge(preview.result.file)
-      kit.toast(`Updated the RACI of ${preview.merged?.updated ?? 0} steps. You can undo this.`, 'success')
+      kit.toast(`Updated the RACI of ${plural(preview.merged?.updated ?? 0, 'step')}. You can undo this.`, 'success')
       props.onClose()
       return
     }
     props.onClose()
-    if (await props.onNew(preview.result.file, name || 'Imported process')) {
-      const w = preview.result.warnings.length
-      kit.toast(`Imported. ${w ? `${w} ${w === 1 ? 'thing was' : 'things were'} not understood. ` : ''}It is not saved until you save.`, w ? 'info' : 'success')
+    const made = preview.result.file
+    if (await props.onNew(made, name || 'Imported process')) {
+      const notes = preview.result.warnings
+      const more = notes.length > 1 ? ` (and ${notes.length - 1} more ${notes.length === 2 ? 'note' : 'notes'} in the import preview)` : ''
+      kit.toast(`Imported “${made.name ?? made.id}”.${notes.length ? ` ${notes[0]}${more}` : ''}`, notes.length ? 'info' : 'success')
     }
   }
 
   const shown = preview?.ok ? preview.result : undefined
-  const counts = shown ? `${shown.file.nodes.length} steps, ${shown.file.edges.length} links, ${shown.file.roles.length} roles, ${shown.file.lanes?.length ?? 0} lanes` : ''
+  const counts = shown ? [plural(shown.file.nodes.length, 'step'), plural(shown.file.edges.length, 'link'), plural(shown.file.roles.length, 'role'), plural(shown.file.lanes?.length ?? 0, 'lane')].join(', ') : ''
   return (
     <Dialog
       title="Import"
@@ -95,7 +97,7 @@ export function ImportDialog(props: {
       </div>
       <label className="field">
         <span>{name ? `Text from ${name}` : 'Paste a RACI table from Excel, a Mermaid flowchart, a Markdown note or a process file'}</span>
-        <textarea id="f-import-text" rows={8} spellCheck={false} value={text} placeholder={'Step,Clerk,Manager\nReceive invoice,R,I\nApprove,C,A/R'} onChange={(e) => (setText(e.target.value), setName(''))} />
+        <textarea id="f-import-text" data-autofocus rows={8} spellCheck={false} value={text} placeholder={'Step,Clerk,Manager\nReceive invoice,R,I\nApprove,C,A/R'} onChange={(e) => (setText(e.target.value), setName(''))} />
       </label>
       <div className="row2">
         <label className="field">
@@ -118,7 +120,7 @@ export function ImportDialog(props: {
       {preview && !preview.ok && <p className="problem" role="alert">{preview.error}</p>}
       {shown && (
         <div className="preview-box" role="status">
-          <p><Icon name="check" size={15} /> <b>{mode === 'merge' && preview?.ok && preview.merged ? `Updates ${preview.merged.updated} steps` : `“${shown.file.name ?? shown.file.id}”`}</b> · {counts}</p>
+          <p><Icon name="check" size={15} /> <b>{mode === 'merge' && preview?.ok && preview.merged ? `Updates ${plural(preview.merged.updated, 'step')}` : `“${shown.file.name ?? shown.file.id}”`}</b> · {counts}</p>
           {shown.warnings.length > 0 && (
             <details open={shown.warnings.length <= 3}>
               <summary>{shown.warnings.length} {shown.warnings.length === 1 ? 'note' : 'notes'}</summary>
@@ -259,7 +261,9 @@ export function GitHubDialog(props: { prefill?: SavedConnection; onConnect(cfg: 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const input = useRef<HTMLInputElement>(null)
-  useEffect(() => (props.prefill ? document.getElementById('f-gh-token') : input.current)?.focus(), [props.prefill])
+  useEffect(() => {
+    ;(props.prefill ? document.getElementById('f-gh-token') : input.current)?.focus()
+  }, [props.prefill])
 
   const parsed = parseRepo(repo)
   const go = async () => {

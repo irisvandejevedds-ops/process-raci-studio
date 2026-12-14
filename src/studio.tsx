@@ -568,13 +568,13 @@ export function useStudio() {
 export type Studio = ReturnType<typeof useStudio>
 
 /** Short text for the status chip. */
-export function statusText(s: Studio): string {
+export function statusText(s: Studio, autosave = true): string {
   if (!s.open) return ''
   if (s.readOnly) return 'Read only: the token cannot write'
   switch (s.status) {
     case 'saving': return 'Saving…'
     case 'failed': return 'Not saved'
-    case 'unsaved': return s.adapter?.autosave && s.path ? 'Saving soon…' : s.isNew ? 'Not saved yet' : 'Unsaved changes'
+    case 'unsaved': return s.adapter?.autosave && autosave && s.path ? 'Saving soon…' : s.isNew ? 'Not saved yet' : 'Unsaved changes'
     default: return s.adapter?.autosave ? 'Saved' : 'Saved to GitHub'
   }
 }

@@ -49,8 +49,13 @@ export function Palette(props: { commands: Command[]; steps: StepHit[]; onStep(i
     ]
   }, [q, props])
 
-  useEffect(() => setAt(0), [q])
-  useEffect(() => list.current?.children[at]?.scrollIntoView({ block: 'nearest' }), [at])
+  useEffect(() => {
+    setAt(0)
+  }, [q])
+  // not returned: some browsers give scrollIntoView a return value, and React would take it for a clean-up function
+  useEffect(() => {
+    list.current?.children[at]?.scrollIntoView({ block: 'nearest' })
+  }, [at])
 
   const go = (i: number) => {
     const r = results[i]
@@ -68,7 +73,7 @@ export function Palette(props: { commands: Command[]; steps: StepHit[]; onStep(i
         aria-expanded="true"
         aria-controls="palette-list"
         aria-activedescendant={results[at] ? `pal-${at}` : undefined}
-        autoFocus
+        data-autofocus
         placeholder="Type a step name or a command…"
         value={q}
         onChange={(e) => setQ(e.target.value)}
