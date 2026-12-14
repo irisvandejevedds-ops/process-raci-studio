@@ -376,8 +376,9 @@ function ordered(o: object, keys: string[]): Record<string, unknown> {
 /** The file as text: stable key order so version-control diffs show only real changes. */
 export function serialize(file: ProcessFile): string {
   const out = ordered(file, KEYS.file)
-  out.roles = file.roles.map((r) => ordered(r, KEYS.role))
-  if (file.lanes) out.lanes = file.lanes.map((l) => ordered(l, KEYS.lane))
+  // a role or lane must have a name for the file to open again, so an empty one is written as its id
+  out.roles = file.roles.map((r) => ordered({ ...r, name: r.name || r.id }, KEYS.role))
+  if (file.lanes) out.lanes = file.lanes.map((l) => ordered({ ...l, name: l.name || l.id }, KEYS.lane))
   out.nodes = file.nodes.map((n) => {
     const node = ordered(n, KEYS.node)
     if (n.position) node.position = { x: n.position.x, y: n.position.y }

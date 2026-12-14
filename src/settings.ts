@@ -11,6 +11,8 @@ export interface Settings {
   density: 'comfortable' | 'compact'
   textSize: 'normal' | 'large'
   edgeStyle: 'smoothstep' | 'bezier' | 'straight'
+  /** what a step shows beneath its name on the diagram */
+  nodeDetail: 'none' | 'responsible' | 'raci'
   snap: boolean
   minimap: boolean
   autosave: boolean
@@ -21,6 +23,7 @@ export interface Settings {
   /** the explorer on the left and the matrix panel on the right; undefined means "decide from the screen width" */
   drawer?: boolean
   panel: boolean
+  panelWidth: number
   lastPath?: string
 }
 
@@ -30,6 +33,7 @@ export const DEFAULTS: Settings = {
   density: 'comfortable',
   textSize: 'normal',
   edgeStyle: 'smoothstep',
+  nodeDetail: 'responsible',
   snap: false,
   minimap: false,
   autosave: true,
@@ -38,6 +42,7 @@ export const DEFAULTS: Settings = {
   showImportable: true,
   rules: {},
   panel: true,
+  panelWidth: 460,
 }
 
 const KEY = 'raci.settings.v1'

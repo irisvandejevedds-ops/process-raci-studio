@@ -1,0 +1,296 @@
+// Details of the selected step or link.
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { STEP_TYPES, addLink, changeLane, deleteLink, lettersFor, reverseLink, setStepType, toggleLetter, updateLink, updateStep, type Link, type ProcessFile, type Step } from '../model'
+import type { Issue } from '../validate'
+import type { Selection } from './Canvas'
+import { Icon } from './icons'
+import { LETTER_NAMES, LETTER_ORDER } from './Matrix'
+
+interface Common {
+  file: ProcessFile
+  onEdit(fn: (f: ProcessFile) => ProcessFile, key?: string): void
+  onSelect(sel: Selection): void
+}
+
+const TYPE_LABEL: Record<string, string> = { task: 'Task', decision: 'Decision', start: 'Start', end: 'End' }
+const stepName = (file: ProcessFile, id: string) => file.nodes.find((n) => n.id === id)?.label || id
+
+export function Editor(props: Common & {
+  selection: Selection
+  issues: Issue[]
+  focusTick: number
+  onDelete(sel: NonNullable<Selection>): void
+  onDuplicate(id: string): void
+  onAddAfter(id: string): void
+  onSetup(): void
+}) {
+  const { file, selection } = props
+  if (selection?.kind === 'step') {
+    const step = file.nodes.find((n) => n.id === selection.id)
+    if (step) return <StepEditor {...props} step={step} />
+  }
+  if (selection?.kind === 'link') {
+    const link = file.edges.find((e) => e.id === selection.id)
+    if (link) return <LinkEditor {...props} link={link} />
+  }
+  return (
+    <div className="empty">
+      <p><b>Nothing is selected.</b></p>
+      <p>Click a step or a link on the diagram to see its details here.</p>
+      <ul className="tips">
+        <li><kbd>N</kbd> adds a step after the selected one</li>
+        <li><kbd>Enter</kbd> edits the selected step</li>
+        <li>Double-click empty space to add a step there</li>
+        <li>Drag from a dot on the edge of a step to another step to link them</li>
+        <li>Let go over empty space to link to a new step</li>
+      </ul>
+    </div>
+  )
+}
+
+function StepEditor(props: Common & {
+  step: Step
+  issues: Issue[]
+  focusTick: number
+  onDelete(sel: NonNullable<Selection>): void
+  onDuplicate(id: string): void
+  onAddAfter(id: string): void
+  onSetup(): void
+}) {
+  const { file, step } = props
+  const name = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (props.focusTick) {
+      name.current?.focus()
+      name.current?.select()
+    }
+  }, [props.focusTick, step.id])
+
+  const change = (f: (s: Step) => Step, key?: string) => props.onEdit((file) => updateStep(file, step.id, f), key && `${step.id}:${key}`)
+  const text = (key: 'description' | 'sla' | 'notes', value: string) => change((s) => ({ ...s, [key]: value || undefined }), key)
+  const mine = props.issues.filter((i) => i.step === step.id)
+  const outgoing = file.edges.filter((e) => e.source === step.id)
+  const incoming = file.edges.filter((e) => e.target === step.id)
+  const linked = new Set(outgoing.map((e) => e.target))
+  const targets = file.nodes.filter((n) => n.id !== step.id && !linked.has(n.id))
+  const types = STEP_TYPES.includes(step.type as never) ? [...STEP_TYPES] : [...STEP_TYPES, step.type]
+  const showRaci = step.type !== 'start' && step.type !== 'end'
+
+  return (
+    <div className="editor" aria-label="Step details">
+      <div className="editor-head">
+        <span className={`type-chip ${step.type.startsWith('x-') ? 'custom' : step.type}`}>{TYPE_LABEL[step.type] ?? step.type}</span>
+        <code className="id" title="The id used in the file">{step.id}</code>
+        <span className="spacer" />
+        <button className="icon-btn" title="Duplicate step (Ctrl+D)" aria-label="Duplicate step" onClick={() => props.onDuplicate(step.id)}><Icon name="copy" /></button>
+        <button className="icon-btn danger" title="Delete step (Delete)" aria-label="Delete step" onClick={() => props.onDelete({ kind: 'step', id: step.id })}><Icon name="trash" /></button>
+      </div>
+
+      <label className="field">
+        <span>Step name</span>
+        <input ref={name} id="f-label" value={step.label} onChange={(e) => change((s) => ({ ...s, label: e.target.value }), 'label')} />
+      </label>
+
+      {mine.length > 0 && (
+        <ul className="issues" aria-label="Problems with this step">
+          {mine.map((i, k) => <li key={k}><Icon name="alert" size={14} /> {i.message}</li>)}
+        </ul>
+      )}
+
+      <div className="row2">
+        <label className="field">
+          <span>Type</span>
+          <select id="f-type" value={step.type} onChange={(e) => props.onEdit((f) => setStepType(f, step.id, e.target.value))}>
+            {types.map((t) => <option key={t} value={t}>{TYPE_LABEL[t] ?? t}</option>)}
+          </select>
+        </label>
+        {!!file.lanes?.length && (
+          <label className="field">
+            <span>Lane</span>
+            <select id="f-lane" value={step.lane ?? ''} onChange={(e) => props.onEdit((f) => changeLane(f, step.id, e.target.value || undefined))}>
+              {file.lanes.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+              <option value="">No lane</option>
+            </select>
+          </label>
+        )}
+      </div>
+
+      {showRaci && (
+        <fieldset>
+          <legend>Who is involved</legend>
+          {file.roles.length === 0 && <p className="hint">There are no roles yet.</p>}
+          {file.roles.map((r) => {
+            const have = lettersFor(step, r.id)
+            return (
+              <div className="raci-row" key={r.id}>
+                <span className="role-name">{r.name}</span>
+                <span className="letters" role="group" aria-label={`${r.name}`}>
+                  {LETTER_ORDER.map((l) => (
+                    <button
+                      key={l}
+                      className={`toggle ${l}`}
+                      aria-pressed={have.includes(l)}
+                      aria-label={`${r.name} ${LETTER_NAMES[l]}`}
+                      title={LETTER_NAMES[l]}
+                      onClick={() => change((s) => toggleLetter(s, r.id, l), `raci:${r.id}`)}
+                    >{l}</button>
+                  ))}
+                </span>
+              </div>
+            )
+          })}
+          <button className="link" onClick={props.onSetup}>Add or change roles</button>
+        </fieldset>
+      )}
+
+      <label className="field">
+        <span>Description</span>
+        <textarea id="f-description" rows={3} value={step.description ?? ''} onChange={(e) => text('description', e.target.value)} />
+      </label>
+      <div className="row2">
+        <label className="field">
+          <span>Time limit (SLA)</span>
+          <input id="f-sla" placeholder="e.g. 2 working days" value={step.sla ?? ''} onChange={(e) => text('sla', e.target.value)} />
+        </label>
+      </div>
+      <label className="field">
+        <span>Notes</span>
+        <textarea id="f-notes" rows={2} value={step.notes ?? ''} onChange={(e) => text('notes', e.target.value)} />
+      </label>
+
+      <fieldset>
+        <legend>Links</legend>
+        {outgoing.length + incoming.length === 0 && <p className="hint">No links yet. Connect this step to another one.</p>}
+        {outgoing.map((e) => (
+          <div className="link-row" key={e.id}>
+            <button className="link-target" onClick={() => props.onSelect({ kind: 'step', id: e.target })} title="Go to this step">
+              <Icon name="chevronRight" size={14} /> {stepName(file, e.target)}
+            </button>
+            <input
+              aria-label={`Label for the link to ${stepName(file, e.target)}`}
+              placeholder={step.type === 'decision' ? 'Yes, No…' : 'Label'}
+              list="branch-labels"
+              value={e.label ?? ''}
+              onChange={(ev) => props.onEdit((f) => updateLink(f, e.id, { label: ev.target.value }), `link:${e.id}:label`)}
+            />
+            <button className="icon-btn small" aria-label={`Open the link to ${stepName(file, e.target)}`} title="Edit this link" onClick={() => props.onSelect({ kind: 'link', id: e.id })}><Icon name="edit" size={14} /></button>
+            <button className="icon-btn small danger" aria-label={`Delete the link to ${stepName(file, e.target)}`} onClick={() => props.onEdit((f) => deleteLink(f, e.id))}><Icon name="close" size={14} /></button>
+          </div>
+        ))}
+        {incoming.map((e) => (
+          <div className="link-row incoming" key={e.id}>
+            <button className="link-target" onClick={() => props.onSelect({ kind: 'step', id: e.source })} title="Go to this step">
+              <Icon name="chevronRight" size={14} /> from {stepName(file, e.source)}
+            </button>
+            <span className="muted">{e.label}</span>
+            <span />
+            <button className="icon-btn small danger" aria-label={`Delete the link from ${stepName(file, e.source)}`} onClick={() => props.onEdit((f) => deleteLink(f, e.id))}><Icon name="close" size={14} /></button>
+          </div>
+        ))}
+        <datalist id="branch-labels">
+          <option value="Yes" /><option value="No" /><option value="Approved" /><option value="Rejected" /><option value="Otherwise" />
+        </datalist>
+        <div className="row-actions">
+          <select aria-label="Connect to another step" value="" onChange={(e) => {
+            const v = e.target.value
+            if (v) props.onEdit((f) => addLink(f, step.id, v))
+          }}>
+            <option value="">Connect to…</option>
+            {targets.map((t) => <option key={t.id} value={t.id}>{t.label || t.id}</option>)}
+          </select>
+          {step.type !== 'end' && <button className="btn small" onClick={() => props.onAddAfter(step.id)}><Icon name="plus" size={14} /> Next step</button>}
+        </div>
+      </fieldset>
+
+      <Fields
+        value={step.metadata}
+        onChange={(next) => change((s) => ({ ...s, metadata: next }), 'metadata')}
+      />
+    </div>
+  )
+}
+
+function LinkEditor(props: Common & { link: Link; focusTick: number; onDelete(sel: NonNullable<Selection>): void }) {
+  const { file, link } = props
+  const label = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (props.focusTick) label.current?.focus()
+  }, [props.focusTick, link.id])
+  const set = (patch: Partial<Pick<Link, 'label' | 'condition'>>, key: string) => props.onEdit((f) => updateLink(f, link.id, patch), `link:${link.id}:${key}`)
+  return (
+    <div className="editor" aria-label="Link details">
+      <div className="editor-head">
+        <span className="type-chip link">Link</span>
+        <code className="id">{link.id}</code>
+        <span className="spacer" />
+        <button className="icon-btn danger" title="Delete link (Delete)" aria-label="Delete link" onClick={() => props.onDelete({ kind: 'link', id: link.id })}><Icon name="trash" /></button>
+      </div>
+      <p className="link-ends">
+        <button className="link" onClick={() => props.onSelect({ kind: 'step', id: link.source })}>{stepName(file, link.source)}</button>
+        <Icon name="chevronRight" size={14} />
+        <button className="link" onClick={() => props.onSelect({ kind: 'step', id: link.target })}>{stepName(file, link.target)}</button>
+      </p>
+      <label className="field">
+        <span>Label</span>
+        <input ref={label} id="f-link-label" list="branch-labels" placeholder="Yes, No…" value={link.label ?? ''} onChange={(e) => set({ label: e.target.value }, 'label')} />
+      </label>
+      <label className="field">
+        <span>Condition</span>
+        <input id="f-link-condition" placeholder="When does this path apply? e.g. amount over 1000" value={link.condition ?? ''} onChange={(e) => set({ condition: e.target.value }, 'condition')} />
+      </label>
+      <datalist id="branch-labels">
+        <option value="Yes" /><option value="No" /><option value="Approved" /><option value="Rejected" /><option value="Otherwise" />
+      </datalist>
+      <div className="row-actions">
+        <button className="btn small" onClick={() => props.onEdit((f) => reverseLink(f, link.id))}><Icon name="swap" size={14} /> Reverse direction</button>
+      </div>
+    </div>
+  )
+}
+
+/** Extra fields that other tools can read. The file keeps them as they are. */
+function Fields({ value, onChange }: { value?: Record<string, unknown>; onChange(next: Record<string, unknown> | undefined): void }) {
+  const entries = Object.entries(value ?? {})
+  const [key, setKey] = useState('')
+  const [text, setText] = useState('')
+  const clash = !!key && key in (value ?? {})
+  const shown = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v))
+  const coerce = (old: unknown, v: string): unknown => {
+    if (typeof old === 'string') return v
+    try {
+      return JSON.parse(v)
+    } catch {
+      return v
+    }
+  }
+  const add = () => {
+    if (!key.trim() || clash) return
+    onChange({ ...value, [key.trim()]: text })
+    setKey('')
+    setText('')
+  }
+  const summary = useMemo(() => (entries.length ? `Extra fields (${entries.length})` : 'Extra fields'), [entries.length])
+  return (
+    <details className="fields" open={entries.length > 0}>
+      <summary>{summary}</summary>
+      <p className="hint">Anything your other tools need to keep with this step, such as a ticket id or a cost centre.</p>
+      {entries.map(([k, v]) => (
+        <div className="field-row" key={k}>
+          <code>{k}</code>
+          <input aria-label={`Value of ${k}`} value={shown(v)} onChange={(e) => onChange({ ...value, [k]: coerce(v, e.target.value) })} />
+          <button className="icon-btn small danger" aria-label={`Remove ${k}`} onClick={() => {
+            const rest = { ...value }
+            delete rest[k]
+            onChange(Object.keys(rest).length ? rest : undefined)
+          }}><Icon name="close" size={14} /></button>
+        </div>
+      ))}
+      <div className="field-row">
+        <input aria-label="New field name" placeholder="Name" value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} />
+        <input aria-label="New field value" placeholder="Value" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} />
+        <button className="icon-btn small" aria-label="Add field" disabled={!key.trim() || clash} onClick={add}><Icon name="plus" size={14} /></button>
+      </div>
+      {clash && <p className="problem">A field with that name exists.</p>}
+    </details>
+  )
+}

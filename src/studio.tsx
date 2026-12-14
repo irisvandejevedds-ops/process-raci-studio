@@ -1,0 +1,580 @@
+// The state of the open process and of where it is kept: opening, saving, autosave,
+// edit conflicts and the three kinds of workspace (this browser, a folder, a GitHub repository).
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { importText } from './codecs'
+import { useHistory } from './history'
+import { blankProcess, parseProcess, serialize, slug } from './model'
+import { useSettings } from './settings'
+import { SAMPLE_NAME, sampleFile, type Template } from './templates'
+import { BrowserAdapter } from './storage/browser'
+import { GitHubAdapter, saveConnection, type GitHubConfig } from './storage/github'
+import { LocalDirectoryAdapter, rememberFolder, type RecentFolder } from './storage/local'
+import {
+  ConflictError, basename, byPath, describeError, dirname, isProcessPath, normalizePath,
+  type FileEntry, type StorageAdapter, type WriteOptions,
+} from './storage/types'
+import type { ProcessFile } from './types'
+import { useKit } from './ui/kit'
+
+interface DocMeta {
+  open: boolean
+  path?: string
+  revision?: string
+  /** What was last written to the store. null while the process has never been saved. */
+  saved: ProcessFile | null
+}
+
+export type SaveStatus = 'saved' | 'saving' | 'unsaved' | 'failed'
+
+const NONE: DocMeta = { open: false, saved: null }
+const EMPTY = blankProcess()
+const SEEDED = 'raci.seeded'
+
+const wasSeeded = () => {
+  try {
+    return window.localStorage.getItem(SEEDED) === '1'
+  } catch {
+    return false
+  }
+}
+const markSeeded = () => {
+  try {
+    window.localStorage.setItem(SEEDED, '1')
+  } catch {
+    /* fine */
+  }
+}
+const aborted = (e: unknown) => e instanceof DOMException && e.name === 'AbortError'
+
+/** A file name in the folder that no other file uses, such as ops/new-hire.raci.json or new-hire-2.raci.json */
+export function freePath(entries: FileEntry[], folder: string, base: string): string {
+  const taken = new Set(entries.map((e) => e.path.toLowerCase()))
+  const name = slug(base, 'process')
+  const make = (n: number) => `${folder ? `${folder}/` : ''}${name}${n > 1 ? `-${n}` : ''}.raci.json`
+  let n = 1
+  while (taken.has(make(n).toLowerCase())) n++
+  return make(n)
+}
+
+export interface SaveOptions {
+  /** save under a different path */
+  as?: string
+  message?: string
+  /** an automatic save: never asks anything */
+  silent?: boolean
+}
+
+export function useStudio() {
+  const { settings, set: setSettings } = useSettings()
+  const kit = useKit()
+  const history = useHistory<ProcessFile>(EMPTY)
+  const [meta, setMeta] = useState<DocMeta>(NONE)
+  const [adapter, setAdapter] = useState<StorageAdapter | null>(null)
+  const [entries, setEntries] = useState<FileEntry[]>([])
+  const [loading, setLoading] = useState(true)
+  const [wsError, setWsError] = useState<string>()
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string>()
+  const [savedAt, setSavedAt] = useState<number>()
+
+  const file = history.value
+  const dirty = meta.open && (meta.saved === null || meta.saved !== file)
+
+  // Always-current copies for event handlers and timers, which would otherwise see old values.
+  const latest = useRef({ file, meta, adapter, entries, settings, dirty })
+  latest.current = { file, meta, adapter, entries, settings, dirty }
+  const docToken = useRef(0)
+  const wsToken = useRef(0)
+  const queue = useRef<Promise<unknown>>(Promise.resolve())
+  const browser = useRef<StorageAdapter | null>(null)
+  const lastError = useRef('')
+
+  // ---- loading a process into the editor ----
+
+  const load = useCallback((next: ProcessFile, at: Omit<DocMeta, 'open'>) => {
+    docToken.current++
+    history.reset(next)
+    setMeta({ open: true, ...at })
+    setSaveError(undefined)
+  }, [history.reset])
+
+  const upsert = useCallback((path: string, revision?: string) => {
+    setEntries((list) => {
+      const rest = list.filter((e) => e.path !== path)
+      return [...rest, { path, name: basename(path), revision }].sort(byPath)
+    })
+  }, [])
+
+  const loadFrom = useCallback(async (from: StorageAdapter, path: string): Promise<boolean> => {
+    try {
+      const read = await from.read(path)
+      if (!isProcessPath(path)) {
+        const made = importText(read.content, { name: basename(path) })
+        load(made.file, { path: freePath(latest.current.entries, dirname(path), made.file.name ?? path), saved: null })
+        kit.toast(`Imported ${basename(path)}. Save to keep it as a process file.`, 'info')
+        if (made.warnings.length) kit.toast(`${made.warnings.length} ${made.warnings.length === 1 ? 'thing was' : 'things were'} not understood. See Import for details.`, 'info')
+        return true
+      }
+      const parsed = parseProcess(read.content)
+      load(parsed, { path, revision: read.revision, saved: parsed })
+      if (from.kind === 'browser') setSettings({ lastPath: path })
+      return true
+    } catch (e) {
+      await kit.confirm({
+        title: `Could not open ${basename(path)}`,
+        body: <p className="problem">{describeError(e)}</p>,
+        actions: [{ label: 'OK', value: 'ok', primary: true }],
+      })
+      return false
+    }
+  }, [load, kit, setSettings])
+
+  // ---- saving ----
+
+  const askPath = useCallback(async (title: string, initial: string): Promise<string | null> => {
+    const where = latest.current.adapter?.label ?? ''
+    const value = await kit.prompt({
+      title,
+      label: 'File name',
+      value: initial,
+      ok: 'Save',
+      hint: <>Saved in {where}. A folder works too, such as <code>ops/onboarding.raci.json</code>.</>,
+      validate: (v) => {
+        try {
+          const p = normalizePath(v)
+          return p && !p.endsWith('/') ? undefined : 'Enter a file name'
+        } catch (e) {
+          return describeError(e)
+        }
+      },
+    })
+    if (value === null) return null
+    const p = normalizePath(value)
+    return isProcessPath(p) ? p : `${p.replace(/\.json$/i, '')}.raci.json`
+  }, [kit])
+
+  const doSave = useCallback(async (opts: SaveOptions): Promise<boolean> => {
+    const { file: snapshot, meta: m, adapter: ad, entries: list, settings: prefs } = latest.current
+    if (!ad || !m.open) return false
+    const token = docToken.current
+    let path = opts.as ?? m.path
+    if (!path) {
+      if (opts.silent) return false
+      path = (await askPath('Save process as', freePath(list, '', snapshot.name ?? snapshot.id))) ?? undefined
+      if (!path) return false
+    }
+    const isNew = m.saved === null || path !== m.path
+    let message = opts.message
+    if (!message && !ad.autosave) {
+      const fallback = `${isNew ? 'Add' : 'Update'} ${snapshot.name ?? snapshot.id}`
+      if (opts.silent || !prefs.askCommitMessage) message = fallback
+      else {
+        const asked = await kit.prompt({ title: `Commit to ${ad.label}`, label: 'Commit message', value: fallback, ok: 'Commit', select: true })
+        if (asked === null) return false
+        message = asked.trim() || fallback
+      }
+    }
+    const body = serialize(snapshot)
+    setSaving(true)
+    try {
+      let result: { revision?: string }
+      const write = (o: WriteOptions) => ad.write(path!, body, { message, ...o })
+      try {
+        result = await write({ revision: path === m.path ? m.revision : undefined })
+      } catch (e) {
+        // an automatic save never opens a dialog: it reports the problem and waits for the person to press Save
+        if (!(e instanceof ConflictError) || opts.silent) throw e
+        const choice = await resolveConflict(e, path)
+        if (choice === 'cancel') return false
+        if (choice === 'reload') {
+          await loadFrom(ad, path)
+          return false
+        }
+        if (choice === 'copy') {
+          const other = await askPath('Save a copy as', freePath(latest.current.entries, dirname(path), `${snapshot.name ?? snapshot.id} copy`))
+          if (!other) return false
+          return doSave({ ...opts, as: other })
+        }
+        result = await write({ overwrite: true })
+      }
+      upsert(path, result.revision)
+      if (docToken.current === token) {
+        setMeta((cur) => (cur.open ? { ...cur, path, revision: result.revision, saved: snapshot } : cur))
+        setSaveError(undefined)
+        lastError.current = ''
+        if (ad.kind === 'browser') setSettings({ lastPath: path })
+      }
+      setSavedAt(Date.now())
+      if (!opts.silent) kit.toast(ad.autosave ? 'Saved' : `Committed to ${ad.label}`, 'success')
+      return true
+    } catch (e) {
+      const text = e instanceof ConflictError ? `${describeError(e)}. Press Ctrl+S to choose what to do.` : describeError(e)
+      if (docToken.current === token) setSaveError(text)
+      if (lastError.current !== text || !opts.silent) kit.toast(`Could not save: ${text}`, 'error')
+      lastError.current = text
+      return false
+    } finally {
+      setSaving(false)
+    }
+
+    async function resolveConflict(e: ConflictError, at: string): Promise<'overwrite' | 'copy' | 'reload' | 'cancel'> {
+      const exists = e.reason === 'exists'
+      const answer = await kit.confirm({
+        title: exists ? 'A file with that name exists' : 'Changed somewhere else',
+        body: exists
+          ? <p><code>{at}</code> already exists in {ad!.label}. Replace it with this process, or keep both under another name?</p>
+          : <p><code>{at}</code> was changed after you opened it (in another tab, another program, or by someone else). What should happen to your edits?</p>,
+        actions: exists
+          ? [{ label: 'Replace it', value: 'overwrite', danger: true }, { label: 'Save under another name', value: 'copy', primary: true }, { label: 'Cancel', value: 'cancel' }]
+          : [{ label: 'Keep mine', value: 'overwrite', danger: true }, { label: 'Save mine as a copy', value: 'copy', primary: true }, { label: 'Load theirs, drop mine', value: 'reload' }, { label: 'Cancel', value: 'cancel' }],
+      })
+      return answer as 'overwrite' | 'copy' | 'reload' | 'cancel'
+    }
+  }, [askPath, kit, loadFrom, setSettings, upsert])
+
+  /** Saves one at a time, always starting from the newest state. */
+  const save = useCallback((opts: SaveOptions = {}) => {
+    const run = queue.current.then(() => doSave(opts))
+    queue.current = run.catch(() => undefined)
+    return run
+  }, [doSave])
+
+  const saveAs = useCallback(async () => {
+    const { file: f, entries: list, meta: m } = latest.current
+    const path = await askPath('Save as', freePath(list, m.path ? dirname(m.path) : '', f.name ?? f.id))
+    return path ? save({ as: path }) : false
+  }, [askPath, save])
+
+  /** Offers to save or discard unsaved changes. Resolves false when the person cancels. */
+  const guard = useCallback(async (): Promise<boolean> => {
+    const { dirty: unsaved, file: f } = latest.current
+    if (!unsaved) return true
+    const answer = await kit.confirm({
+      title: 'Save your changes first?',
+      body: <p>“{f.name ?? f.id}” has changes that are not saved.</p>,
+      actions: [
+        { label: 'Save', value: 'save', primary: true },
+        { label: 'Discard changes', value: 'discard', danger: true },
+        { label: 'Cancel', value: 'cancel' },
+      ],
+    })
+    if (answer === 'cancel') return false
+    if (answer === 'save') return save()
+    return true
+  }, [kit, save])
+
+  // ---- workspaces ----
+
+  const refresh = useCallback(async () => {
+    const ad = latest.current.adapter
+    if (!ad) return
+    const token = wsToken.current
+    setLoading(true)
+    setWsError(undefined)
+    try {
+      const list = (await ad.list()).sort(byPath)
+      if (token === wsToken.current) setEntries(list)
+    } catch (e) {
+      if (token === wsToken.current) setWsError(describeError(e))
+    } finally {
+      if (token === wsToken.current) setLoading(false)
+    }
+  }, [])
+
+  const activate = useCallback(async (next: StorageAdapter, opts: { openLast?: boolean } = {}) => {
+    const token = ++wsToken.current
+    docToken.current++
+    setAdapter(next)
+    latest.current.adapter = next
+    setEntries([])
+    setMeta(NONE)
+    setLoading(true)
+    setWsError(undefined)
+    try {
+      let list = (await next.list()).sort(byPath)
+      if (next.kind === 'browser' || next.kind === 'memory') {
+        if (!wasSeeded() && !list.length) {
+          await next.write(SAMPLE_NAME, serialize(sampleFile()), { overwrite: true }).catch(() => undefined)
+          list = (await next.list()).sort(byPath)
+        }
+        markSeeded()
+      }
+      if (token !== wsToken.current) return
+      setEntries(list)
+      latest.current.entries = list
+      if (opts.openLast) {
+        const last = latest.current.settings.lastPath
+        const pick = list.find((e) => e.path === last) ?? list.find((e) => isProcessPath(e.path))
+        if (pick) await loadFrom(next, pick.path)
+      }
+    } catch (e) {
+      if (token === wsToken.current) setWsError(describeError(e))
+    } finally {
+      if (token === wsToken.current) setLoading(false)
+    }
+  }, [loadFrom])
+
+  // first start
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      browser.current = await BrowserAdapter.open()
+      if (alive) await activate(browser.current, { openLast: true })
+    })()
+    return () => {
+      alive = false
+    }
+  }, [activate])
+
+  const openBrowserStore = useCallback(async () => {
+    if (!(await guard())) return
+    browser.current ??= await BrowserAdapter.open()
+    await activate(browser.current, { openLast: true })
+  }, [guard, activate])
+
+  const openFolder = useCallback(async (recent?: RecentFolder) => {
+    if (!(await guard())) return
+    try {
+      let next: LocalDirectoryAdapter
+      if (recent) {
+        next = new LocalDirectoryAdapter(recent.handle)
+        await next.ensurePermission()
+      } else next = await LocalDirectoryAdapter.pick()
+      await rememberFolder(next.root)
+      await activate(next, { openLast: true })
+    } catch (e) {
+      if (!aborted(e)) kit.toast(describeError(e), 'error')
+    }
+  }, [guard, activate, kit])
+
+  /** Connects to a repository. Throws when GitHub refuses, so the dialog can show why. */
+  const connectGitHub = useCallback(async (cfg: GitHubConfig, rememberToken: boolean) => {
+    if (!(await guard())) return false
+    const next = await GitHubAdapter.connect(cfg)
+    saveConnection({ owner: cfg.owner, repo: cfg.repo, branch: cfg.branch?.trim() || undefined, path: cfg.path?.trim() || undefined, token: cfg.token }, rememberToken)
+    await activate(next, { openLast: false })
+    if (!next.canPush) kit.toast('This token can read but not write to the repository, so saving will fail.', 'error')
+    if (next.truncated) kit.toast('The repository is very large and GitHub cut the file list short.', 'info')
+    return true
+  }, [guard, activate, kit])
+
+  // ---- files ----
+
+  const openPath = useCallback(async (path: string) => {
+    const ad = latest.current.adapter
+    if (!ad) return
+    if (latest.current.meta.open && latest.current.meta.path === path) return
+    if (!(await guard())) return
+    await loadFrom(ad, path)
+  }, [guard, loadFrom])
+
+  const newProcess = useCallback(async (template: Template, name: string, folder = '') => {
+    if (!(await guard())) return false
+    const title = name.trim() || 'New process'
+    load(template.build(title), { path: freePath(latest.current.entries, folder, title), saved: null })
+    return true
+  }, [guard, load])
+
+  /** Opens something that was imported as a new, unsaved process. */
+  const adopt = useCallback(async (next: ProcessFile, hint: string, folder = '') => {
+    if (!(await guard())) return false
+    load(next, { path: freePath(latest.current.entries, folder, next.name ?? hint), saved: null })
+    return true
+  }, [guard, load])
+
+  const closeDoc = useCallback(async () => {
+    if (!(await guard())) return
+    docToken.current++
+    setMeta(NONE)
+    history.reset(EMPTY)
+  }, [guard, history.reset])
+
+  const revert = useCallback(async () => {
+    const { meta: m } = latest.current
+    if (!m.saved) return
+    const answer = await kit.confirm({
+      title: 'Discard all changes since the last save?',
+      actions: [{ label: 'Discard changes', value: 'ok', danger: true }, { label: 'Keep editing', value: 'cancel', primary: true }],
+    })
+    if (answer === 'ok') history.set(() => m.saved!)
+  }, [kit, history.set])
+
+  const removePath = useCallback(async (path: string) => {
+    const ad = latest.current.adapter
+    if (!ad) return
+    const entry = latest.current.entries.find((e) => e.path === path)
+    const answer = await kit.confirm({
+      title: `Delete ${basename(path)}?`,
+      body: <p>{ad.kind === 'github' ? 'This makes a commit that removes the file. It stays in the repository history.' : 'The file is removed from the workspace. This cannot be undone.'}</p>,
+      actions: [{ label: 'Delete', value: 'delete', danger: true }, { label: 'Cancel', value: 'cancel', primary: true }],
+    })
+    if (answer !== 'delete') return
+    try {
+      await ad.remove(path, { revision: entry?.revision, message: `Delete ${path}` })
+      setEntries((list) => list.filter((e) => e.path !== path))
+      if (latest.current.meta.path === path) {
+        docToken.current++
+        setMeta(NONE)
+      }
+      kit.toast(`Deleted ${basename(path)}`, 'info')
+    } catch (e) {
+      kit.toast(`Could not delete: ${describeError(e)}`, 'error')
+    }
+  }, [kit])
+
+  const renamePath = useCallback(async (path: string) => {
+    const ad = latest.current.adapter
+    if (!ad) return
+    const entry = latest.current.entries.find((e) => e.path === path)
+    const proc = isProcessPath(path)
+    const initial = proc ? basename(path).replace(/\.raci\.json$/i, '') : basename(path)
+    const value = await kit.prompt({
+      title: `Rename ${basename(path)}`,
+      label: 'New name',
+      value: initial,
+      ok: 'Rename',
+      hint: proc ? <>The ending <code>.raci.json</code> is added for you.</> : undefined,
+      validate: (v) => (v.trim() && !/[\\/]/.test(v) ? undefined : 'Use a plain file name without slashes'),
+    })
+    if (value === null || value.trim() === initial) return
+    const to = normalizePath(`${dirname(path)}/${value.trim()}${proc && !/\.raci\.json$/i.test(value) ? '.raci.json' : ''}`)
+    if (latest.current.meta.path === path && !(await guard())) return
+    try {
+      const done = await ad.rename(path, to, { revision: entry?.revision, message: `Rename ${path} to ${to}` })
+      setEntries((list) => [...list.filter((e) => e.path !== path), { path: to, name: basename(to), revision: done.revision }].sort(byPath))
+      if (latest.current.meta.path === path) setMeta((cur) => ({ ...cur, path: to, revision: done.revision }))
+    } catch (e) {
+      kit.toast(`Could not rename: ${describeError(e)}`, 'error')
+    }
+  }, [guard, kit])
+
+  const duplicatePath = useCallback(async (path: string) => {
+    const ad = latest.current.adapter
+    if (!ad) return
+    try {
+      const read = await ad.read(path)
+      const src = parseProcess(read.content)
+      const name = `${src.name ?? src.id} copy`
+      const copy: ProcessFile = { ...src, id: slug(name, 'process'), name }
+      const to = freePath(latest.current.entries, dirname(path), name)
+      const done = await ad.write(to, serialize(copy), { message: `Copy ${path} to ${to}` })
+      upsert(to, done.revision)
+      kit.toast(`Created ${basename(to)}`, 'success')
+    } catch (e) {
+      kit.toast(`Could not copy: ${describeError(e)}`, 'error')
+    }
+  }, [kit, upsert])
+
+  /** Writes any text file into the workspace, for importing without opening. */
+  const writeText = useCallback(async (path: string, text: string) => {
+    const ad = latest.current.adapter
+    if (!ad) return
+    const done = await ad.write(path, text, { message: `Add ${path}` })
+    upsert(path, done.revision)
+  }, [upsert])
+
+  // ---- automatic saving, warnings, and changes made outside ----
+
+  useEffect(() => {
+    if (!dirty || !meta.path || !adapter?.autosave || !settings.autosave) return
+    const timer = setTimeout(() => void save({ silent: true }), 900)
+    return () => clearTimeout(timer)
+  }, [file, dirty, meta.path, adapter, settings.autosave, save])
+
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!latest.current.dirty) return
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [])
+
+  useEffect(() => {
+    const check = async () => {
+      const { adapter: ad, meta: m } = latest.current
+      if (document.visibilityState !== 'visible' || !ad || ad.kind === 'github' || !m.open || !m.path || !m.saved) return
+      try {
+        const read = await ad.read(m.path)
+        const now = latest.current
+        if (read.revision === undefined || read.revision === now.meta.revision || now.meta.path !== m.path) return
+        if (now.dirty) {
+          kit.toast('This file was changed outside the app. Saving will ask what to do.', 'info')
+          return
+        }
+        const parsed = parseProcess(read.content)
+        load(parsed, { path: m.path, revision: read.revision, saved: parsed })
+        kit.toast('Reloaded: the file was changed outside the app.', 'info')
+      } catch {
+        /* the file is gone or unreadable right now; the next save explains */
+      }
+    }
+    window.addEventListener('focus', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      window.removeEventListener('focus', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [kit, load])
+
+  useEffect(() => {
+    document.title = meta.open ? `${dirty ? '• ' : ''}${file.name ?? file.id} · Process RACI Studio` : 'Process RACI Studio'
+  }, [meta.open, dirty, file.name, file.id])
+
+  const status: SaveStatus = saving ? 'saving' : saveError ? 'failed' : dirty ? 'unsaved' : 'saved'
+  const readOnly = adapter instanceof GitHubAdapter && !adapter.canPush
+
+  return {
+    ready: !!adapter,
+    open: meta.open,
+    file,
+    getFile: () => latest.current.file,
+    edit: history.set,
+    undo: history.undo,
+    redo: history.redo,
+    canUndo: history.canUndo,
+    canRedo: history.canRedo,
+    path: meta.path,
+    dirty,
+    status,
+    saveError,
+    savedAt,
+    readOnly,
+    isNew: meta.open && meta.saved === null,
+    adapter,
+    entries,
+    loading,
+    wsError,
+    refresh,
+    openPath,
+    save,
+    saveAs,
+    guard,
+    revert,
+    newProcess,
+    adopt,
+    closeDoc,
+    removePath,
+    renamePath,
+    duplicatePath,
+    writeText,
+    openBrowserStore,
+    openFolder,
+    connectGitHub,
+  }
+}
+
+export type Studio = ReturnType<typeof useStudio>
+
+/** Short text for the status chip. */
+export function statusText(s: Studio): string {
+  if (!s.open) return ''
+  if (s.readOnly) return 'Read only: the token cannot write'
+  switch (s.status) {
+    case 'saving': return 'Saving…'
+    case 'failed': return 'Not saved'
+    case 'unsaved': return s.adapter?.autosave && s.path ? 'Saving soon…' : s.isNew ? 'Not saved yet' : 'Unsaved changes'
+    default: return s.adapter?.autosave ? 'Saved' : 'Saved to GitHub'
+  }
+}

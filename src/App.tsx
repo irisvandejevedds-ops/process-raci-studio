@@ -1,432 +1,582 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+// The window: toolbar, file list, diagram, side panel, and the dialogs they open.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ReactFlowProvider } from '@xyflow/react'
+import { bandAt } from './layout'
 import {
-  Background, Controls, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider,
-  useNodesState, useReactFlow,
-  type Connection, type Edge, type Node, type NodeChange, type NodeProps,
-} from '@xyflow/react'
-import sample from './sample.raci.json'
-import {
-  LABEL_W, LANE_H, LETTERS, NODE_H, NODE_W,
-  STEP_TYPES, addLink, addStep, bands, changeLane, parseProcess, deleteLink, deleteStep, lettersFor, setLinkLabel, moveStep, nextLetters, placements, setLetters, updateStep, warnings,
-  type Letter, type ProcessFile, type Step,
+  NODE_H, addLink, addStep, deleteLink, deleteStep, duplicateStep, flowOrder, layout, moveStep, tidy,
+  type Point, type ProcessFile,
 } from './model'
+import { SettingsProvider, useSettings } from './settings'
+import { sampleFile } from './templates'
+import { statusText, useStudio } from './studio'
+import { byStep, validate, type Issue } from './validate'
+import { Canvas, type CanvasApi, type Selection } from './ui/Canvas'
+import { HelpDialog, InfoDialog, NewDialog, SettingsDialog } from './ui/Dialogs'
+import { Editor } from './ui/Editor'
+import { Explorer } from './ui/Explorer'
+import { Icon } from './ui/icons'
+import { KitProvider, Menu, useKit, useWide, type MenuItem } from './ui/kit'
+import { Matrix } from './ui/Matrix'
+import { Palette, type Command } from './ui/Palette'
+import { JsonPanel, Problems } from './ui/Panels'
+import { SetupDialog } from './ui/Setup'
+import { ExportDialog, GitHubDialog, ImportDialog } from './ui/Transfer'
+import type { SavedConnection } from './storage/github'
+import { supportsLocalFolders, recentFolders, type RecentFolder } from './storage/local'
+import { savedConnections } from './storage/github'
 
-const SAMPLE = sample as ProcessFile
-const NAMES: Record<Letter, string> = { R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' }
-const ORDER: Letter[] = ['R', 'A', 'C', 'I']
-const hasRaci = (s: Step) => s.type === 'task' || !!s.raci
+type Tab = 'matrix' | 'details' | 'problems' | 'json'
+type Dlg =
+  | { kind: 'new'; folder?: string }
+  | { kind: 'import' }
+  | { kind: 'export' }
+  | { kind: 'github'; prefill?: SavedConnection }
+  | { kind: 'setup'; tab?: 'roles' | 'lanes' }
+  | { kind: 'settings'; section?: 'checks' }
+  | { kind: 'info' }
+  | { kind: 'help' }
+  | { kind: 'palette' }
 
-type StepData = { label: string; kind: string; active: boolean; warn?: string }
+const TABS: [Tab, string][] = [['matrix', 'RACI'], ['details', 'Details'], ['problems', 'Problems'], ['json', 'JSON']]
 
-const StepNode = memo(({ data }: NodeProps<Node<StepData>>) => (
-  <div className={`step ${data.kind}${data.active ? ' active' : ''}${data.warn ? ' warn' : ''}`}>
-    <Handle type="target" position={Position.Left} id="l" />
-    <Handle type="source" position={Position.Right} id="r" />
-    <Handle type="source" position={Position.Top} id="ts" />
-    <Handle type="target" position={Position.Top} id="tt" />
-    <span className="step-label">{data.label || 'Untitled step'}</span>
-    {data.warn && <span className="flag" title={data.warn}>!</span>}
-  </div>
-))
+/** True while the person is typing in a field, so single-key shortcuts must stay out of the way. */
+const typing = (t: EventTarget | null) => {
+  const el = t as HTMLElement | null
+  if (!el?.tagName) return false
+  return /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable
+}
 
-const LaneNode = memo(({ data }: NodeProps<Node<{ name: string; odd: boolean }>>) => (
-  <div className={`lane${data.odd ? ' odd' : ''}`}>
-    <span>{data.name}</span>
-  </div>
-))
+function Shell() {
+  const { settings, set, reset } = useSettings()
+  const kit = useKit()
+  const s = useStudio()
+  const wide = useWide(860)
+  const canvas = useRef<CanvasApi>(null)
+  const [selection, setSelection] = useState<Selection>(null)
+  const [tab, setTab] = useState<Tab>('matrix')
+  const [focusRole, setFocusRole] = useState<string>()
+  const [focusTick, setFocusTick] = useState(0)
+  const [dialog, setDialog] = useState<Dlg | null>(null)
 
-const nodeTypes = { step: StepNode, lane: LaneNode }
+  const file = s.file
+  const issues = useMemo<Issue[]>(() => (s.open ? validate(file, settings.rules) : []), [s.open, file, settings.rules])
+  const issuesByStep = useMemo(() => byStep(issues), [issues])
+  const roleNames = useMemo(() => new Map(file.roles.map((r) => [r.id, r.name])), [file.roles])
+  const explorer = settings.drawer ?? wide
+  const panelOn = settings.panel
+  const docKey = `${s.path ?? ''}|${file.id}`
+  const selectedStep = selection?.kind === 'step' ? selection.id : undefined
 
-function useWide() {
-  const query = '(min-width: 860px)'
-  const [wide, setWide] = useState(() => window.matchMedia(query).matches)
+  // a different process: forget what was selected
   useEffect(() => {
-    const m = window.matchMedia(query)
-    const on = () => setWide(m.matches)
-    m.addEventListener('change', on)
-    return () => m.removeEventListener('change', on)
-  }, [])
-  return wide
-}
-
-function toFlow(file: ProcessFile, selected: string | null, flags: Map<string, string[]>) {
-  const at = placements(file)
-  const width = Math.max(600, ...[...at.values()].map((p) => p.x + NODE_W + 40))
-  const lanes: Node[] = bands(file).map((b, i) => ({
-    id: `lane:${b.id ?? ''}`,
-    type: 'lane',
-    position: { x: 0, y: b.y },
-    width,
-    height: LANE_H,
-    data: { name: b.name, odd: i % 2 === 1 },
-    draggable: false,
-    selectable: false,
-    focusable: false,
-    zIndex: -1,
-    style: { pointerEvents: 'none' },
-  }))
-  const steps: Node[] = file.nodes.map((s) => ({
-    id: s.id,
-    type: 'step',
-    position: at.get(s.id)!,
-    width: NODE_W,
-    height: NODE_H,
-    ariaLabel: `${s.label}, ${s.type}`,
-    data: { label: s.label, kind: s.type, active: s.id === selected, warn: flags.get(s.id)?.join('. ') },
-  }))
-  const edges: Edge[] = file.edges.map((e) => {
-    const back = (at.get(e.target)?.x ?? 0) <= (at.get(e.source)?.x ?? 0)
-    return {
-      id: e.id,
-      source: e.source,
-      target: e.target,
-      label: e.label ?? e.condition,
-      type: 'smoothstep',
-      sourceHandle: back ? 'ts' : 'r',
-      targetHandle: back ? 'tt' : 'l',
-      markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18 },
-    }
-  })
-  return { nodes: [...lanes, ...steps], edges }
-}
-
-function Matrix(props: {
-  file: ProcessFile
-  selected: string | null
-  flags: Map<string, string[]>
-  onPick: (id: string) => void
-  onEdit: () => void
-  onCycle: (step: string, role: string) => void
-}) {
-  const { file, selected, flags } = props
+    setSelection(null)
+    setFocusRole(undefined)
+    setTab((t) => (t === 'details' ? 'matrix' : t))
+  }, [docKey, s.open])
+  // things that disappeared (undo, delete) cannot stay selected
   useEffect(() => {
-    if (selected) document.getElementById(`row-${selected}`)?.scrollIntoView({ block: 'nearest' })
-  }, [selected])
-  return (
-    <div className="scroll">
-      <table className="matrix">
-        <thead>
-          <tr>
-            <th scope="col">Step</th>
-            {file.roles.map((r) => <th scope="col" key={r.id}>{r.name}</th>)}
-          </tr>
-        </thead>
-        <tbody>
-          {file.nodes.filter(hasRaci).map((s) => (
-            <tr key={s.id} id={`row-${s.id}`} className={s.id === selected ? 'sel' : ''}>
-              <th scope="row">
-                <button className="name" onClick={() => props.onPick(s.id)}>{s.label || 'Untitled step'}</button>
-                {flags.has(s.id) && <span className="problem">{flags.get(s.id)!.join(', ')}</span>}
-                {s.id === selected && <button className="link" onClick={props.onEdit}>Edit step</button>}
-              </th>
-              {file.roles.map((r) => {
-                const letters = lettersFor(s, r.id)
-                return (
-                  <td key={r.id}>
-                    <button
-                      className="cell"
-                      aria-label={`${r.name} on ${s.label}: ${letters.map((l) => NAMES[l]).join(' and ') || 'none'}. Change`}
-                      onClick={() => props.onCycle(s.id, r.id)}
-                    >
-                      {letters.length ? letters.map((l) => <span className={`badge ${l}`} key={l}>{l}</span>) : <span className="none">·</span>}
-                    </button>
-                  </td>
-                )
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="key">
-        {ORDER.map((l) => <span key={l}><span className={`badge ${l}`}>{l}</span>{NAMES[l]}</span>)}
-      </p>
-      <p className="hint">Tap a cell to change it. Tap a step name to find it on the diagram.</p>
-    </div>
-  )
-}
+    if (selection?.kind === 'step' && !file.nodes.some((n) => n.id === selection.id)) setSelection(null)
+    if (selection?.kind === 'link' && !file.edges.some((e) => e.id === selection.id)) setSelection(null)
+    if (focusRole && !file.roles.some((r) => r.id === focusRole)) setFocusRole(undefined)
+  }, [file, selection, focusRole])
 
-function Editor(props: {
-  file: ProcessFile
-  step: Step
-  problems?: string[]
-  onChange: (next: ProcessFile) => void
-  onDelete: () => void
-  onClose: () => void
-}) {
-  const { file, step } = props
-  const label = (id: string) => file.nodes.find((n) => n.id === id)?.label || id
-  const links = file.edges.filter((e) => e.source === step.id || e.target === step.id)
-  const change = (f: (s: Step) => Step) => props.onChange(updateStep(file, step.id, f))
-  const text = (key: 'description' | 'sla' | 'notes', value: string) => change((s) => ({ ...s, [key]: value || undefined }))
-  const toggle = (role: string, l: Letter) => {
-    const now = lettersFor(step, role)
-    change((s) => setLetters(s, role, now.includes(l) ? now.filter((x) => x !== l) : [...now, l]))
+  const showPanel = useCallback((next: Tab) => {
+    setTab(next)
+    if (!settings.panel) set({ panel: true })
+  }, [settings.panel, set])
+
+  // ---- editing actions ----
+
+  const select = (sel: Selection) => {
+    setSelection(sel)
+    if (sel) showPanel('details')
+    else setTab((t) => (t === 'details' ? 'matrix' : t))
   }
-  return (
-    <aside className="editor" aria-label="Step details">
-      <div className="editor-head">
-        <span className="type">{step.type}</span>
-        <button onClick={props.onClose}>Close</button>
-      </div>
-      <label>Step name
-        <input id="f-label" value={step.label} onChange={(e) => change((s) => ({ ...s, label: e.target.value }))} />
-      </label>
-      {props.problems && <p className="problem">{props.problems.join('. ')}</p>}
-      {step.type !== 'start' && step.type !== 'end' && (
-        <fieldset>
-          <legend>RACI</legend>
-          {file.roles.map((r) => (
-            <div className="raci-row" key={r.id}>
-              <span>{r.name}</span>
-              {ORDER.map((l) => {
-                const on = lettersFor(step, r.id).includes(l)
-                return (
-                  <button key={l} className={`toggle ${l}`} aria-pressed={on} aria-label={`${r.name} ${NAMES[l]}`} onClick={() => toggle(r.id, l)}>{l}</button>
-                )
-              })}
-            </div>
-          ))}
-        </fieldset>
-      )}
-      {!!file.lanes?.length && (
-        <label>Lane
-          <select id="f-lane" value={step.lane ?? ''} onChange={(e) => props.onChange(changeLane(file, step.id, e.target.value || undefined))}>
-            {file.lanes.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-            <option value="">No lane</option>
-          </select>
-        </label>
-      )}
-      <label>Description
-        <textarea id="f-description" rows={2} value={step.description ?? ''} onChange={(e) => text('description', e.target.value)} />
-      </label>
-      <label>SLA
-        <input id="f-sla" value={step.sla ?? ''} onChange={(e) => text('sla', e.target.value)} />
-      </label>
-      <label>Notes
-        <textarea id="f-notes" rows={2} value={step.notes ?? ''} onChange={(e) => text('notes', e.target.value)} />
-      </label>
-      <fieldset>
-        <legend>Links</legend>
-        {links.length === 0 && <p className="hint">No links. Drag from a step's edge handle to another step to add one.</p>}
-        {links.map((e) => (
-          <div className="raci-row" key={e.id}>
-            <span>{e.source === step.id ? `to ${label(e.target)}` : `from ${label(e.source)}`}</span>
-            {e.source === step.id && (
-              <input aria-label={`Label for link to ${label(e.target)}`} placeholder="Label" value={e.label ?? ''} onChange={(ev) => props.onChange(setLinkLabel(file, e.id, ev.target.value))} />
-            )}
-            <button aria-label={`Delete link ${e.source === step.id ? 'to' : 'from'} ${label(e.source === step.id ? e.target : e.source)}`} onClick={() => props.onChange(deleteLink(file, e.id))}>Delete</button>
-          </div>
-        ))}
-      </fieldset>
-      <button className="danger" onClick={props.onDelete}>Delete step</button>
-      {step.metadata && (
-        <dl>
-          {Object.entries(step.metadata).map(([k, v]) => (
-            <div key={k}><dt>{k}</dt><dd>{typeof v === 'string' ? v : JSON.stringify(v)}</dd></div>
-          ))}
-        </dl>
-      )}
-    </aside>
-  )
-}
+  const askName = () => setFocusTick((t) => t + 1)
 
-function JsonView({ file }: { file: ProcessFile }) {
-  const text = JSON.stringify(file, null, 2)
-  const [status, setStatus] = useState('Copy JSON')
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setStatus('Copied')
-    } catch {
-      setStatus('Copy blocked: select the text instead')
-    }
-    setTimeout(() => setStatus('Copy JSON'), 2500)
-  }
-  return (
-    <div className="scroll json">
-      <button onClick={copy}>{status}</button>
-      <pre>{text}</pre>
-    </div>
-  )
-}
-
-function Studio() {
-  const [file, setFile] = useState(SAMPLE)
-  const [source, setSource] = useState('Sample process')
-  const [notice, setNotice] = useState('')
-  const picker = useRef<HTMLInputElement>(null)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [tab, setTab] = useState<'matrix' | 'json'>('matrix')
-  const [panel, setPanel] = useState(true)
-  const wide = useWide()
-  const flow = useReactFlow()
-  const canvas = useRef<HTMLDivElement>(null)
-
-  const flags = useMemo(() => warnings(file), [file])
-  const derived = useMemo(() => toFlow(file, selected, flags), [file, selected, flags])
-  const [nodes, setNodes, onNodesChange] = useNodesState(derived.nodes)
-  useEffect(() => {
-    // keep React Flow's measurements when the file changes
-    setNodes((old) => derived.nodes.map((n) => ({ ...old.find((o) => o.id === n.id), ...n })))
-  }, [derived, setNodes])
-
-  const step = file.nodes.find((s) => s.id === selected)
-  const close = () => setEditing(false)
-
-  const centre = useCallback((id: string, besideEditor: boolean) => {
-    const p = placements(file).get(id)
-    if (!p) return
-    const zoom = Math.max(flow.getZoom(), 0.75)
-    const shift = besideEditor ? 160 / zoom : 0
-    flow.setCenter(p.x + NODE_W / 2 + shift, p.y + NODE_H / 2, { zoom, duration: 300 })
-  }, [file, flow])
-
-  const open = (id: string) => {
-    setSelected(id)
-    setEditing(true)
-    const p = placements(file).get(id)
-    const box = canvas.current?.getBoundingClientRect()
-    // on a wide screen the editor covers the right edge of the diagram
-    if (wide && p && box && flow.flowToScreenPosition({ x: p.x + NODE_W, y: p.y }).x > box.right - 340) centre(id, true)
+  const addAfter = (after?: string, type = 'task') => {
+    const f = s.getFile()
+    const anchor = after ?? selectedStep
+    const made = addStep(f, { type, after: anchor })
+    s.edit(() => made.file)
+    setSelection({ kind: 'step', id: made.id })
+    showPanel('details')
+    askName()
+    setTimeout(() => canvas.current?.reveal(made.id), 80)
   }
 
-  const changes = (list: NodeChange[]) => {
-    onNodesChange(list)
-    for (const c of list) if (c.type === 'select' && c.selected) open(c.id)
+  const create = (source: string | undefined, at: Point) => {
+    const f = s.getFile()
+    const band = bandAt(layout(f), at.y + NODE_H / 2)
+    const made = addStep(f, { after: source, lane: band?.id })
+    s.edit(() => moveStep(made.file, made.id, at))
+    setSelection({ kind: 'step', id: made.id })
+    showPanel('details')
+    askName()
   }
 
-  const add = (type: string) => {
-    const made = addStep(file, type, step?.lane)
-    setFile(made.file)
-    setSelected(made.id)
-    setEditing(true)
-  }
-  const remove = (id: string) => {
-    setFile((f) => deleteStep(f, id))
-    setSelected(null)
-    setEditing(false)
-  }
-  const load = (next: ProcessFile, name: string) => {
-    setFile(next)
-    setSource(name)
-    setSelected(null)
-    setEditing(false)
-    setNotice('')
-    setTimeout(() => flow.fitView({ padding: 0.06, maxZoom: 1.1 }), 50)
-  }
-  const openFile = async (f: File | undefined) => {
-    if (!f) return
-    try {
-      load(parseProcess(await f.text()), f.name)
-    } catch (e) {
-      setNotice(`Could not open ${f.name}: ${(e as Error).message}`)
+  const connect = (source: string, target: string) => {
+    const f = s.getFile()
+    const next = addLink(f, source, target)
+    if (next === f) return void kit.toast(source === target ? 'A step cannot link to itself.' : 'Those steps are already linked.', 'info')
+    s.edit(() => next)
+    if (f.nodes.find((n) => n.id === source)?.type === 'decision') {
+      setSelection({ kind: 'link', id: next.edges[next.edges.length - 1].id })
+      showPanel('details')
+      askName()
     }
   }
-  const save = () => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2) + '\n'], { type: 'application/json' }))
-    const a = document.createElement('a')
-    a.href = url
-    a.download = source.endsWith('.json') ? source : `${file.id}.raci.json`
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-  const connect = (c: Connection) => setFile((f) => addLink(f, c.source, c.target))
 
-  const start = () => {
-    if (wide) {
-      flow.fitView({ padding: 0.06, maxZoom: 1.1 })
+  const remove = (sel: NonNullable<Selection>) => {
+    const f = s.getFile()
+    if (sel.kind === 'step') {
+      const name = f.nodes.find((n) => n.id === sel.id)?.label || 'the step'
+      s.edit((x) => deleteStep(x, sel.id))
+      kit.toast(`Deleted “${name}”`, 'info', { label: 'Undo', run: s.undo })
+    } else {
+      s.edit((x) => deleteLink(x, sel.id))
+      kit.toast('Deleted the link', 'info', { label: 'Undo', run: s.undo })
+    }
+    setSelection(null)
+  }
+
+  const duplicate = (id: string) => {
+    const made = duplicateStep(s.getFile(), id)
+    s.edit(() => made.file)
+    setSelection({ kind: 'step', id: made.id })
+    showPanel('details')
+    askName()
+  }
+
+  const doTidy = () => {
+    s.edit(tidy)
+    setTimeout(() => canvas.current?.fit(), 60)
+  }
+  const edit = (fn: (f: ProcessFile) => ProcessFile, key?: string) => s.edit(fn, key)
+  const walk = (dir: 'left' | 'right' | 'up' | 'down') => {
+    const f = s.getFile()
+    const order = flowOrder(f)
+    let next: string | undefined
+    if (!selectedStep) next = order[0]?.id
+    else if (dir === 'right') next = f.edges.find((e) => e.source === selectedStep)?.target
+    else if (dir === 'left') next = f.edges.find((e) => e.target === selectedStep)?.source
+    else next = order[order.findIndex((n) => n.id === selectedStep) + (dir === 'down' ? 1 : -1)]?.id
+    if (!next) return
+    setSelection({ kind: 'step', id: next })
+    canvas.current?.reveal(next)
+  }
+
+  const openSample = async () => {
+    await s.adopt(sampleFile(), 'Invoice approval')
+    setDialog(null)
+  }
+
+  // ---- commands (palette and menus) ----
+
+  const open = s.open
+  const commands: Command[] = [
+    { id: 'new', label: 'New process…', icon: 'plus', words: 'create blank template', run: () => setDialog({ kind: 'new' }) },
+    { id: 'import', label: 'Import…', icon: 'upload', words: 'open paste csv markdown mermaid json excel', run: () => setDialog({ kind: 'import' }) },
+    { id: 'sample', label: 'Open the sample process', icon: 'sparkles', words: 'example demo invoice', run: () => void openSample() },
+    { id: 'save', label: 'Save', hint: 'Ctrl S', icon: 'save', disabled: !open, words: 'commit', run: () => void s.save() },
+    { id: 'saveas', label: 'Save as…', hint: 'Ctrl Shift S', icon: 'save', disabled: !open, words: 'rename copy', run: () => void s.saveAs() },
+    { id: 'export', label: 'Export…', icon: 'download', disabled: !open, words: 'svg png picture mermaid markdown csv excel monday board download', run: () => setDialog({ kind: 'export' }) },
+    { id: 'undo', label: 'Undo', hint: 'Ctrl Z', icon: 'undo', disabled: !s.canUndo, run: s.undo },
+    { id: 'redo', label: 'Redo', hint: 'Ctrl Shift Z', icon: 'redo', disabled: !s.canRedo, run: s.redo },
+    { id: 'add-task', label: 'Add a task', hint: 'N', icon: 'plus', disabled: !open, words: 'step', run: () => addAfter() },
+    { id: 'add-decision', label: 'Add a decision', icon: 'plus', disabled: !open, words: 'step branch yes no', run: () => addAfter(undefined, 'decision') },
+    { id: 'add-start', label: 'Add a start', icon: 'plus', disabled: !open, run: () => addAfter(undefined, 'start') },
+    { id: 'add-end', label: 'Add an end', icon: 'plus', disabled: !open, run: () => addAfter(undefined, 'end') },
+    { id: 'tidy', label: 'Tidy the layout', icon: 'sparkles', disabled: !open, words: 'arrange organise clean', run: doTidy },
+    { id: 'fit', label: 'Fit the diagram in the window', hint: 'F', icon: 'fit', disabled: !open, words: 'zoom', run: () => canvas.current?.fit() },
+    { id: 'roles', label: 'Roles…', icon: 'users', disabled: !open, words: 'people columns', run: () => setDialog({ kind: 'setup', tab: 'roles' }) },
+    { id: 'lanes', label: 'Lanes…', icon: 'rows', disabled: !open, words: 'swimlanes departments', run: () => setDialog({ kind: 'setup', tab: 'lanes' }) },
+    { id: 'info', label: 'About this process…', icon: 'file', disabled: !open, words: 'name description rename', run: () => setDialog({ kind: 'info' }) },
+    { id: 'tab-matrix', label: 'Show the RACI table', icon: 'matrix', disabled: !open, run: () => showPanel('matrix') },
+    { id: 'tab-problems', label: 'Show problems', icon: 'alert', disabled: !open, words: 'check validate', run: () => showPanel('problems') },
+    { id: 'tab-json', label: 'Show the JSON', icon: 'file', disabled: !open, words: 'source text', run: () => showPanel('json') },
+    { id: 'files', label: explorer ? 'Hide the file list' : 'Show the file list', hint: 'B', icon: 'sidebar', run: () => set({ drawer: !explorer }) },
+    { id: 'panel', label: panelOn ? 'Hide the side panel' : 'Show the side panel', hint: 'M', icon: 'panel', run: () => set({ panel: !panelOn }) },
+    { id: 'browser', label: 'Keep processes in this browser', icon: 'globe', words: 'workspace storage', run: () => void s.openBrowserStore() },
+    { id: 'folder', label: 'Open a folder on this computer…', icon: 'folder', disabled: !supportsLocalFolders(), words: 'workspace storage disk local', run: () => void s.openFolder() },
+    { id: 'github', label: 'Connect to a GitHub repository…', icon: 'github', words: 'workspace storage git', run: () => setDialog({ kind: 'github' }) },
+    { id: 'theme-dark', label: 'Dark theme', icon: 'palette', words: 'appearance night', run: () => set({ theme: 'dark' }) },
+    { id: 'theme-light', label: 'Light theme', icon: 'palette', words: 'appearance day', run: () => set({ theme: 'light' }) },
+    { id: 'theme-system', label: 'Match the device theme', icon: 'palette', run: () => set({ theme: 'system' }) },
+    { id: 'settings', label: 'Settings…', icon: 'sliders', words: 'preferences options', run: () => setDialog({ kind: 'settings' }) },
+    { id: 'checks', label: 'Choose which checks run…', icon: 'sliders', words: 'rules validation problems', run: () => setDialog({ kind: 'settings', section: 'checks' }) },
+    { id: 'help', label: 'Help and shortcuts', hint: '?', icon: 'help', words: 'keyboard raci guide', run: () => setDialog({ kind: 'help' }) },
+    { id: 'close', label: 'Close this process', icon: 'close', disabled: !open, run: () => void s.closeDoc() },
+  ]
+
+  // ---- keyboard ----
+
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {})
+  keys.current = (e) => {
+    const mod = e.ctrlKey || e.metaKey
+    const k = e.key.toLowerCase()
+    const inDialog = !!(e.target as HTMLElement | null)?.closest?.('dialog') || !!document.querySelector('dialog[open]')
+    const inMatrixCell = !!(e.target as HTMLElement | null)?.closest?.('[data-cell]')
+    if (mod && k === 's') {
+      e.preventDefault()
+      if (open) void (e.shiftKey ? s.saveAs() : s.save())
       return
     }
-    // on a phone, keep labels readable and let the person pan
-    const height = canvas.current?.clientHeight ?? 400
-    const zoom = Math.min(0.7, Math.max(0.55, (height - 16) / (bands(file).length * LANE_H || 400)))
-    flow.setViewport({ x: 6, y: 8, zoom })
+    if (mod && k === 'k') {
+      e.preventDefault()
+      if (!inDialog) setDialog({ kind: 'palette' })
+      return
+    }
+    if (inDialog) return
+    if (mod && (k === 'z' || k === 'y')) {
+      // the app keeps its own history, so the browser's per-field undo stays out of the way
+      if ((e.target as HTMLElement | null)?.closest?.('.json-edit')) return
+      e.preventDefault()
+      if (k === 'y' || e.shiftKey) s.redo()
+      else s.undo()
+      return
+    }
+    if (typing(e.target) || e.altKey) return
+    if (mod && k === 'd' && selectedStep) {
+      e.preventDefault()
+      duplicate(selectedStep)
+      return
+    }
+    if (mod) return
+    if (e.key === '?' || (e.key === '/' && !e.shiftKey)) {
+      e.preventDefault()
+      setDialog({ kind: e.key === '?' ? 'help' : 'palette' })
+      return
+    }
+    if ((e.target as HTMLElement | null)?.closest?.('[role="menu"]')) return
+    if (!open) return
+    if (k === 'n' && !inMatrixCell) (e.preventDefault(), addAfter())
+    else if (k === 'f' && !inMatrixCell) (e.preventDefault(), canvas.current?.fit())
+    else if (k === 'b' && !inMatrixCell) (e.preventDefault(), set({ drawer: !explorer }))
+    else if (k === 'm' && !inMatrixCell) (e.preventDefault(), set({ panel: !panelOn }))
+    else if ((e.key === 'Enter' || e.key === 'F2') && selection && !(e.target as HTMLElement | null)?.closest?.('button, a, summary')) {
+      e.preventDefault()
+      showPanel('details')
+      askName()
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection && !inMatrixCell) {
+      e.preventDefault()
+      remove(selection)
+    } else if (e.key === 'Escape') setSelection(null)
+    else if (!inMatrixCell && e.key.startsWith('Arrow') && !(e.target as HTMLElement | null)?.closest?.('.react-flow__controls, .matrix, .explorer')) {
+      e.preventDefault()
+      walk(e.key === 'ArrowLeft' ? 'left' : e.key === 'ArrowRight' ? 'right' : e.key === 'ArrowUp' ? 'up' : 'down')
+    }
   }
-
   useEffect(() => {
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setEditing(false)
-    window.addEventListener('keydown', esc)
-    return () => window.removeEventListener('keydown', esc)
+    const on = (e: KeyboardEvent) => keys.current(e)
+    window.addEventListener('keydown', on)
+    return () => window.removeEventListener('keydown', on)
   }, [])
 
+  // ---- pieces ----
+
+  const moreItems: MenuItem[] = [
+    { label: 'Save as…', icon: 'save', hint: 'Ctrl+Shift+S', disabled: !open, onSelect: () => void s.saveAs() },
+    { label: 'Discard changes since the last save', icon: 'undo', disabled: !open || s.isNew || !s.dirty, onSelect: () => void s.revert() },
+    { label: 'About this process…', icon: 'file', disabled: !open, onSelect: () => setDialog({ kind: 'info' }) },
+    { label: 'Roles and lanes…', icon: 'users', disabled: !open, onSelect: () => setDialog({ kind: 'setup' }) },
+    { label: 'Tidy the layout', icon: 'sparkles', disabled: !open, onSelect: doTidy },
+    { label: 'Close this process', icon: 'close', disabled: !open, onSelect: () => void s.closeDoc() },
+    'sep',
+    { label: 'Settings…', icon: 'sliders', onSelect: () => setDialog({ kind: 'settings' }) },
+    { label: 'Find or run a command…', icon: 'search', hint: 'Ctrl+K', onSelect: () => setDialog({ kind: 'palette' }) },
+    { label: 'Help and shortcuts', icon: 'help', hint: '?', onSelect: () => setDialog({ kind: 'help' }) },
+  ]
+  const addItems: MenuItem[] = [
+    { label: 'Task', icon: 'plus', hint: 'N', onSelect: () => addAfter() },
+    { label: 'Decision', icon: 'plus', onSelect: () => addAfter(undefined, 'decision') },
+    { label: 'Start', icon: 'plus', onSelect: () => addAfter(undefined, 'start') },
+    { label: 'End', icon: 'plus', onSelect: () => addAfter(undefined, 'end') },
+  ]
+
+  const problemCount = issues.length
+  const status = statusText(s)
+  const startResize = (e: React.PointerEvent) => {
+    e.preventDefault()
+    const move = (ev: PointerEvent) => set({ panelWidth: Math.round(Math.max(320, Math.min(760, window.innerWidth - ev.clientX))) })
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
+  const panel = (
+    <section className="panel" aria-label="Side panel" style={wide ? { width: settings.panelWidth } : undefined}>
+      <div className="tabs" role="tablist" aria-label="Side panel">
+        {TABS.map(([id, label]) => (
+          <button key={id} role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls="panel-body" onClick={() => setTab(id)}>
+            {label}
+            {id === 'problems' && <span className={`count${problemCount ? ' bad' : ''}`}>{problemCount}</span>}
+          </button>
+        ))}
+      </div>
+      <div className="panel-body" id="panel-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>
+        {tab === 'matrix' && (
+          <Matrix
+            file={file}
+            selected={selectedStep}
+            issues={issues}
+            order={settings.matrixOrder}
+            focusRole={focusRole}
+            onFocusRole={setFocusRole}
+            onPick={(id) => (setSelection({ kind: 'step', id }), canvas.current?.reveal(id))}
+            onEdit={edit}
+            onSetup={() => setDialog({ kind: 'setup', tab: 'roles' })}
+          />
+        )}
+        {tab === 'details' && (
+          <Editor
+            file={file}
+            selection={selection}
+            issues={issues}
+            focusTick={focusTick}
+            onEdit={edit}
+            onSelect={(sel) => (setSelection(sel), sel?.kind === 'step' && canvas.current?.reveal(sel.id))}
+            onDelete={remove}
+            onDuplicate={duplicate}
+            onAddAfter={(id) => addAfter(id)}
+            onSetup={() => setDialog({ kind: 'setup', tab: 'roles' })}
+          />
+        )}
+        {tab === 'problems' && (
+          <Problems
+            issues={issues}
+            file={file}
+            onChecks={() => setDialog({ kind: 'settings', section: 'checks' })}
+            onPick={(i) => {
+              if (i.step) (setSelection({ kind: 'step', id: i.step }), canvas.current?.reveal(i.step), setTab('details'))
+              else if (i.link) (setSelection({ kind: 'link', id: i.link }), setTab('details'))
+              else if (i.role) (setFocusRole(i.role), setTab('matrix'))
+            }}
+          />
+        )}
+        {tab === 'json' && <JsonPanel file={file} path={s.path} onApply={(next) => edit(() => next)} />}
+      </div>
+    </section>
+  )
+
   return (
-    <div className={`app${panel ? '' : ' no-panel'}`}>
+    <div className={`app${explorer ? ' with-explorer' : ''}`}>
       <header className="bar">
-        <div className="title">
-          <h1>{file.name ?? file.id}</h1>
-          <p>
-            {source} ·{' '}
-            {flags.size ? <b className="problem">{flags.size} {flags.size === 1 ? 'step' : 'steps'} to check</b> : 'no RACI issues'}
-          </p>
+        <button className="icon-btn" aria-label={explorer ? 'Hide the file list' : 'Show the file list'} aria-pressed={explorer} title="Files (B)" onClick={() => set({ drawer: !explorer })}><Icon name="sidebar" /></button>
+        <div className="doc">
+          {open ? (
+            <>
+              <button className="doc-title" title="About this process" onClick={() => setDialog({ kind: 'info' })}>{file.name || file.id}</button>
+              <button
+                className={`status ${s.status}${s.readOnly ? ' failed' : ''}`}
+                title={s.saveError ?? (s.path ? `${s.adapter?.label} · ${s.path}` : 'Not saved yet')}
+                onClick={() => (s.status === 'failed' || s.dirty) && void s.save()}
+              >
+                <span className="status-dot" />
+                {status}
+              </button>
+            </>
+          ) : <span className="doc-title plain">Process RACI Studio</span>}
         </div>
-        <nav>
-          <div className="tabs" role="group" aria-label="Panel view">
-            <button aria-pressed={tab === 'matrix'} onClick={() => { setTab('matrix'); setPanel(true); setEditing(false) }}>RACI</button>
-            <button aria-pressed={tab === 'json'} onClick={() => { setTab('json'); setPanel(true); setEditing(false) }}>JSON</button>
-          </div>
-          <select aria-label="Add a step" value="" onChange={(e) => e.target.value && add(e.target.value)}>
-            <option value="">Add step…</option>
-            {STEP_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
-          <button onClick={() => picker.current?.click()}>Open</button>
-          <button onClick={save}>Save</button>
-          <input ref={picker} type="file" accept=".json,application/json" hidden aria-label="Open process file" onChange={(e) => { openFile(e.target.files?.[0]); e.target.value = '' }} />
-          <button onClick={() => load(SAMPLE, 'Sample process')}>Reset</button>
-          <button className="wide-only" onClick={() => setPanel(!panel)}>{panel ? 'Hide panel' : 'Show panel'}</button>
-        </nav>
+        <span className="spacer" />
+        {open && (
+          <>
+            <button className="icon-btn" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!s.canUndo} onClick={s.undo}><Icon name="undo" /></button>
+            <button className="icon-btn" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={!s.canRedo} onClick={s.redo}><Icon name="redo" /></button>
+            <span className="sep" />
+            <Menu label="Add a step" icon="plus" text="Add step" items={addItems} className="btn hide-narrow" caret />
+            <button className="btn hide-narrow" onClick={doTidy} title="Lay the diagram out again"><Icon name="sparkles" size={16} /><span>Tidy</span></button>
+            <button className="icon-btn hide-narrow" aria-label="Fit the diagram in the window" title="Fit to window (F)" onClick={() => canvas.current?.fit()}><Icon name="fit" /></button>
+            <span className="sep hide-narrow" />
+            <button className={`btn problems-btn${problemCount ? ' has' : ''}`} onClick={() => showPanel('problems')} title="Show problems">
+              <Icon name={problemCount ? 'alert' : 'check'} size={16} /><span className="hide-narrow">{problemCount ? `${problemCount} to check` : 'All clear'}</span>
+              <span className="show-narrow-inline">{problemCount || ''}</span>
+            </button>
+            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'setup' })}><Icon name="users" size={16} /><span>Roles and lanes</span></button>
+            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'import' })}><Icon name="upload" size={16} /><span>Import</span></button>
+            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'export' })}><Icon name="download" size={16} /><span>Export</span></button>
+            <button className="btn primary" disabled={s.readOnly || (!s.dirty && !s.isNew)} onClick={() => void s.save()} title="Save (Ctrl+S)"><Icon name="save" size={16} /><span>{s.adapter?.autosave ? 'Save' : 'Commit'}</span></button>
+          </>
+        )}
+        {!open && (
+          <>
+            <button className="btn" onClick={() => setDialog({ kind: 'new' })}><Icon name="plus" size={16} /><span>New</span></button>
+            <button className="btn" onClick={() => setDialog({ kind: 'import' })}><Icon name="upload" size={16} /><span className="hide-narrow">Import</span></button>
+          </>
+        )}
+        <Menu label="More" icon="more" items={moreItems} align="end" />
+        {open && <button className="icon-btn" aria-label={panelOn ? 'Hide the side panel' : 'Show the side panel'} aria-pressed={panelOn} title="Side panel (M)" onClick={() => set({ panel: !panelOn })}><Icon name="panel" /></button>}
       </header>
-      {notice && <p className="problem notice" role="alert">{notice} <button onClick={() => setNotice('')}>Dismiss</button></p>}
-      <main>
-        <div className="canvas" ref={canvas}>
-          <ReactFlow
-            nodes={nodes}
-            edges={derived.edges}
-            nodeTypes={nodeTypes}
-            onNodesChange={changes}
-            onNodeClick={(_, n) => n.type === 'step' && open(n.id)}
-            onNodeDragStop={(_, n) => setFile((f) => moveStep(f, n.id, n.position))}
-            onPaneClick={() => { setSelected(null); setEditing(false) }}
-            onInit={start}
-            nodesConnectable
-            onConnect={connect}
-            onNodesDelete={(list) => { setFile((f) => list.reduce((acc, n) => deleteStep(acc, n.id), f)); setSelected(null); setEditing(false) }}
-            onEdgesDelete={(list) => setFile((f) => list.reduce((acc, e) => deleteLink(acc, e.id), f))}
-            selectNodesOnDrag={false}
-            nodeDragThreshold={6}
-            deleteKeyCode={['Backspace', 'Delete']}
-            minZoom={0.3}
-            maxZoom={1.6}
-          >
-            <Background gap={24} />
-            <Controls showInteractive={false} position={wide ? 'bottom-left' : 'top-right'} />
-          </ReactFlow>
-        </div>
-        <section className="panel" aria-label={tab === 'matrix' ? 'RACI matrix' : 'Process JSON'}>
-          {tab === 'matrix' ? (
-            <Matrix
-              file={file}
-              selected={selected}
-              flags={flags}
-              onPick={(id) => { setSelected(id); centre(id, wide && editing) }}
-              onEdit={() => selected && open(selected)}
-              onCycle={(id, role) => {
-                setSelected(id)
-                setFile((f) => updateStep(f, id, (s) => setLetters(s, role, nextLetters(lettersFor(s, role)))))
-              }}
+
+      <div className="body">
+        {explorer && !wide && <div className="scrim" onClick={() => set({ drawer: false })} />}
+        {explorer && (
+          <Explorer
+            s={s}
+            showImportable={settings.showImportable}
+            rules={settings.rules}
+            onNew={(folder) => setDialog({ kind: 'new', folder })}
+            onImport={() => setDialog({ kind: 'import' })}
+            onGitHub={(prefill) => setDialog({ kind: 'github', prefill })}
+            onClose={wide ? undefined : () => set({ drawer: false })}
+          />
+        )}
+        <main className="work">
+          {open ? (
+            <>
+              <div className="canvas-wrap">
+                <Canvas
+                  ref={canvas}
+                  file={file}
+                  docKey={docKey}
+                  selection={selection}
+                  issues={issuesByStep}
+                  roleNames={roleNames}
+                  focusRole={focusRole}
+                  settings={settings}
+                  wide={wide}
+                  onSelect={select}
+                  onMove={(id, at) => s.edit((f) => moveStep(f, id, at))}
+                  onConnect={connect}
+                  onCreate={create}
+                  onAddAfter={(id) => addAfter(id)}
+                  onEditRequest={(sel) => (setSelection(sel), showPanel('details'), askName())}
+                />
+                {focusRole && (
+                  <div className="focus-chip" role="status">
+                    Showing {roleNames.get(focusRole)}
+                    <button className="icon-btn small" aria-label="Show everyone" onClick={() => setFocusRole(undefined)}><Icon name="close" size={14} /></button>
+                  </div>
+                )}
+                {!file.nodes.length && (
+                  <div className="canvas-empty">
+                    <p><b>This process has no steps yet.</b></p>
+                    <button className="btn primary" onClick={() => addAfter(undefined, 'start')}><Icon name="plus" size={16} /> Add the first step</button>
+                  </div>
+                )}
+                {!wide && <button className="fab" aria-label="Add a step" onClick={() => addAfter()}><Icon name="plus" size={22} /></button>}
+              </div>
+              {panelOn && wide && <div className="resizer" role="separator" aria-orientation="vertical" aria-label="Resize the side panel" tabIndex={0} onPointerDown={startResize} onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') set({ panelWidth: Math.min(760, settings.panelWidth + 24) })
+                if (e.key === 'ArrowRight') set({ panelWidth: Math.max(320, settings.panelWidth - 24) })
+              }} />}
+              {panelOn && panel}
+            </>
+          ) : (
+            <Welcome
+              loading={!s.ready || s.loading}
+              workspace={s.adapter?.label}
+              hasFiles={s.entries.length > 0}
+              onNew={() => setDialog({ kind: 'new' })}
+              onImport={() => setDialog({ kind: 'import' })}
+              onSample={() => void openSample()}
+              onFolder={(r) => void s.openFolder(r)}
+              onGitHub={(p) => setDialog({ kind: 'github', prefill: p })}
+              onBrowser={() => void s.openBrowserStore()}
+              onFiles={() => set({ drawer: true })}
             />
-          ) : <JsonView file={file} />}
-        </section>
-        {editing && step && <Editor file={file} step={step} problems={flags.get(step.id)} onChange={setFile} onDelete={() => remove(step.id)} onClose={close} />}
-      </main>
+          )}
+        </main>
+      </div>
+
+      {dialog?.kind === 'new' && <NewDialog folder={dialog.folder} onCreate={(t, name, folder) => void s.newProcess(t, name, folder)} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'import' && (
+        <ImportDialog
+          open={open ? file : undefined}
+          onNew={(f, hint) => s.adopt(f, hint)}
+          onMerge={(next) => edit(() => next)}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'export' && <ExportDialog file={file} path={s.path} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'github' && <GitHubDialog prefill={dialog.prefill} onConnect={s.connectGitHub} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'setup' && <SetupDialog file={file} tab={dialog.tab} onEdit={edit} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'settings' && <SettingsDialog settings={settings} section={dialog.section} onChange={set} onReset={reset} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'info' && (
+        <InfoDialog
+          file={file}
+          path={s.path}
+          storage={s.adapter?.label}
+          onEdit={edit}
+          onRenameFile={s.path && !s.isNew ? () => (setDialog(null), void s.renamePath(s.path!)) : undefined}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'help' && <HelpDialog onClose={() => setDialog(null)} onSample={() => (setDialog(null), void openSample())} />}
+      {dialog?.kind === 'palette' && (
+        <Palette
+          commands={commands}
+          steps={open ? file.nodes.map((n) => ({ id: n.id, label: n.label, lane: file.lanes?.find((l) => l.id === n.lane)?.name })) : []}
+          onStep={(id) => (setSelection({ kind: 'step', id }), showPanel('details'), canvas.current?.center(id))}
+          onClose={() => setDialog(null)}
+        />
+      )}
+    </div>
+  )
+}
+
+function Welcome(props: {
+  loading: boolean
+  workspace?: string
+  hasFiles: boolean
+  onNew(): void
+  onImport(): void
+  onSample(): void
+  onFolder(r?: RecentFolder): void
+  onGitHub(p?: SavedConnection): void
+  onBrowser(): void
+  onFiles(): void
+}) {
+  const [folders, setFolders] = useState<RecentFolder[]>([])
+  const repos = savedConnections()
+  useEffect(() => void recentFolders().then(setFolders), [])
+  return (
+    <div className="welcome">
+      <div className="welcome-card">
+        <h1>Process RACI Studio</h1>
+        <p className="lead">Draw a process as swimlanes, say who is Responsible, Accountable, Consulted and Informed for each step, and keep it all in one plain file.</p>
+        {props.loading
+          ? <p className="hint">Opening your files…</p>
+          : (
+            <>
+              <div className="welcome-actions">
+                <button className="btn primary big" onClick={props.onNew}><Icon name="plus" size={18} /> New process</button>
+                <button className="btn big" onClick={props.onImport}><Icon name="upload" size={18} /> Import a file or table</button>
+                <button className="btn big" onClick={props.onSample}><Icon name="sparkles" size={18} /> Try the sample</button>
+              </div>
+              {props.hasFiles && <p className="hint">Or choose a process from the file list. <button className="link" onClick={props.onFiles}>Show the file list</button></p>}
+              <h2>Where processes are kept</h2>
+              <p className="hint">Now: <b>{props.workspace ?? 'this browser'}</b>. Change it any time from the file list.</p>
+              <div className="welcome-places">
+                <button className="btn" onClick={props.onBrowser}><Icon name="globe" size={16} /> This browser</button>
+                <button className="btn" disabled={!supportsLocalFolders()} title={supportsLocalFolders() ? undefined : 'Needs Chrome or Edge'} onClick={() => props.onFolder()}><Icon name="folder" size={16} /> A folder on this computer</button>
+                <button className="btn" onClick={() => props.onGitHub()}><Icon name="github" size={16} /> A GitHub repository</button>
+              </div>
+              {(folders.length > 0 || repos.length > 0) && (
+                <ul className="recents">
+                  {folders.map((f) => <li key={f.id}><button className="link" onClick={() => props.onFolder(f)}><Icon name="folder" size={14} /> {f.name}</button></li>)}
+                  {repos.map((r) => <li key={`${r.owner}/${r.repo}/${r.path ?? ''}`}><button className="link" onClick={() => props.onGitHub(r)}><Icon name="github" size={14} /> {r.owner}/{r.repo}{r.path ? `/${r.path}` : ''}</button></li>)}
+                </ul>
+              )}
+            </>
+          )}
+      </div>
     </div>
   )
 }
 
 export default function App() {
   return (
-    <ReactFlowProvider>
-      <Studio />
-    </ReactFlowProvider>
+    <SettingsProvider>
+      <KitProvider>
+        <ReactFlowProvider>
+          <Shell />
+        </ReactFlowProvider>
+      </KitProvider>
+    </SettingsProvider>
   )
 }
+

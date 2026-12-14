@@ -1,0 +1,324 @@
+// Moving processes in and out: import, export and connecting to GitHub.
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  EXPORT_FORMATS, IMPORT_FORMATS, exportText, importText, mergeCsv,
+  type ExportFormat, type ExportOptions, type ImportFormat, type ImportResult,
+} from '../codecs'
+import { svgToPng } from '../codecs/image'
+import { toSvg } from '../codecs/svg'
+import { slug, type ProcessFile } from '../model'
+import { parseRepo, savedConnections, type GitHubConfig, type SavedConnection } from '../storage/github'
+import { describeError } from '../storage/types'
+import { Switch, Seg } from './Dialogs'
+import { Icon } from './icons'
+import { Dialog, copyText, download, useKit } from './kit'
+
+// ---- import ----
+
+type Preview = { ok: true; result: ImportResult & { format: ImportFormat }; merged?: { updated: number } } | { ok: false; error: string }
+
+export function ImportDialog(props: {
+  open?: ProcessFile
+  onNew(file: ProcessFile, hint: string): Promise<boolean>
+  onMerge(next: ProcessFile): void
+  onClose(): void
+}) {
+  const kit = useKit()
+  const [text, setText] = useState('')
+  const [name, setName] = useState('')
+  const [format, setFormat] = useState<ImportFormat | 'auto'>('auto')
+  const [mode, setMode] = useState<'new' | 'merge'>('new')
+  const [hover, setHover] = useState(false)
+  const picker = useRef<HTMLInputElement>(null)
+
+  const preview = useMemo<Preview | null>(() => {
+    if (!text.trim()) return null
+    try {
+      const result = importText(text, { name, format: format === 'auto' ? undefined : format })
+      if (mode === 'merge' && props.open) {
+        if (result.format !== 'csv') return { ok: false, error: 'Only a RACI table (CSV) can update the open process.' }
+        const m = mergeCsv(props.open, text)
+        return { ok: true, result: { ...result, file: m.file, warnings: m.warnings }, merged: { updated: m.updated } }
+      }
+      return { ok: true, result }
+    } catch (e) {
+      return { ok: false, error: (e as Error).message }
+    }
+  }, [text, name, format, mode, props.open])
+
+  const read = async (f: File | undefined) => {
+    if (!f) return
+    if (f.size > 5_000_000) return kit.toast('That file is too big to be a process (over 5 MB).', 'error')
+    setText(await f.text())
+    setName(f.name)
+    setFormat('auto')
+  }
+
+  const go = async () => {
+    if (!preview?.ok) return
+    if (mode === 'merge' && props.open) {
+      props.onMerge(preview.result.file)
+      kit.toast(`Updated the RACI of ${preview.merged?.updated ?? 0} steps. You can undo this.`, 'success')
+      props.onClose()
+      return
+    }
+    props.onClose()
+    if (await props.onNew(preview.result.file, name || 'Imported process')) {
+      const w = preview.result.warnings.length
+      kit.toast(`Imported. ${w ? `${w} ${w === 1 ? 'thing was' : 'things were'} not understood. ` : ''}It is not saved until you save.`, w ? 'info' : 'success')
+    }
+  }
+
+  const shown = preview?.ok ? preview.result : undefined
+  const counts = shown ? `${shown.file.nodes.length} steps, ${shown.file.edges.length} links, ${shown.file.roles.length} roles, ${shown.file.lanes?.length ?? 0} lanes` : ''
+  return (
+    <Dialog
+      title="Import"
+      size="large"
+      onClose={props.onClose}
+      footer={
+        <>
+          <button className="btn" onClick={props.onClose}>Cancel</button>
+          <button className="btn primary" disabled={!preview?.ok} onClick={() => void go()}>{mode === 'merge' ? 'Update the open process' : 'Import as a new process'}</button>
+        </>
+      }
+    >
+      <div
+        className={`dropzone${hover ? ' hover' : ''}`}
+        onDragOver={(e) => (e.preventDefault(), setHover(true))}
+        onDragLeave={() => setHover(false)}
+        onDrop={(e) => (e.preventDefault(), setHover(false), void read(e.dataTransfer.files[0]))}
+      >
+        <Icon name="upload" size={22} />
+        <p>Drop a file here, or <button className="link" onClick={() => picker.current?.click()}>choose one</button>. You can also paste text below.</p>
+        <input ref={picker} type="file" hidden aria-label="Choose a file to import" accept=".json,.md,.markdown,.mmd,.mermaid,.csv,.tsv,.txt,text/*,application/json" onChange={(e) => (void read(e.target.files?.[0]), (e.target.value = ''))} />
+      </div>
+      <label className="field">
+        <span>{name ? `Text from ${name}` : 'Paste a RACI table from Excel, a Mermaid flowchart, a Markdown note or a process file'}</span>
+        <textarea id="f-import-text" rows={8} spellCheck={false} value={text} placeholder={'Step,Clerk,Manager\nReceive invoice,R,I\nApprove,C,A/R'} onChange={(e) => (setText(e.target.value), setName(''))} />
+      </label>
+      <div className="row2">
+        <label className="field">
+          <span>Format</span>
+          <select id="f-import-format" value={format} onChange={(e) => setFormat(e.target.value as ImportFormat | 'auto')}>
+            <option value="auto">Detect it for me{shown ? ` (${IMPORT_FORMATS.find((f) => f.id === shown.format)?.label})` : ''}</option>
+            {IMPORT_FORMATS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+          </select>
+        </label>
+        {props.open && (
+          <label className="field">
+            <span>What to do with it</span>
+            <select id="f-import-mode" value={mode} onChange={(e) => setMode(e.target.value as 'new' | 'merge')}>
+              <option value="new">Open as a new process</option>
+              <option value="merge">Update the RACI of “{props.open.name ?? props.open.id}” (table only)</option>
+            </select>
+          </label>
+        )}
+      </div>
+      {preview && !preview.ok && <p className="problem" role="alert">{preview.error}</p>}
+      {shown && (
+        <div className="preview-box" role="status">
+          <p><Icon name="check" size={15} /> <b>{mode === 'merge' && preview?.ok && preview.merged ? `Updates ${preview.merged.updated} steps` : `“${shown.file.name ?? shown.file.id}”`}</b> · {counts}</p>
+          {shown.warnings.length > 0 && (
+            <details open={shown.warnings.length <= 3}>
+              <summary>{shown.warnings.length} {shown.warnings.length === 1 ? 'note' : 'notes'}</summary>
+              <ul>{shown.warnings.slice(0, 12).map((w, i) => <li key={i}>{w}</li>)}{shown.warnings.length > 12 && <li>and {shown.warnings.length - 12} more</li>}</ul>
+            </details>
+          )}
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+// ---- export ----
+
+const DELIMS = [[',', 'Comma'], [';', 'Semicolon'], ['\t', 'Tab']] as const
+
+export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(): void }) {
+  const { file } = props
+  const kit = useKit()
+  const [format, setFormat] = useState<ExportFormat>('json')
+  const [opts, setOpts] = useState<Required<ExportOptions>>({
+    markdown: { extras: true },
+    csv: { delimiter: ',', roleIds: false, allSteps: false, lane: true, details: true },
+    board: { group: 'lane', milestones: false, people: true, dependsOn: true, status: true, details: true, stepId: false, delimiter: ',' },
+    svg: { theme: 'light', title: true },
+  })
+  const [scale, setScale] = useState(2)
+  const info = EXPORT_FORMATS.find((f) => f.id === format)!
+  const base = (props.path?.split('/').pop() ?? '').replace(/\.raci\.json$/i, '') || slug(file.name ?? file.id, 'process')
+  const fileName = format === 'json' ? `${base}.raci.json` : format === 'csv' ? `${base}-raci.csv` : format === 'board' ? `${base}-board.csv` : `${base}${info.ext}`
+  const patch = <K extends keyof ExportOptions>(k: K, v: Partial<NonNullable<ExportOptions[K]>>) => setOpts((o) => ({ ...o, [k]: { ...o[k], ...v } }))
+
+  const out = useMemo(() => {
+    try {
+      if (format === 'png') {
+        const s = toSvg(file, opts.svg)
+        return { text: s.text, warnings: [] as string[], width: s.width, height: s.height }
+      }
+      return { ...exportText(file, format, opts), width: 0, height: 0 }
+    } catch (e) {
+      return { text: '', warnings: [(e as Error).message], width: 0, height: 0 }
+    }
+  }, [file, format, opts])
+  const image = format === 'svg' || format === 'png'
+  const isText = format !== 'png'
+
+  const save = async () => {
+    try {
+      if (format === 'png') download(fileName, await svgToPng(out.text, out.width, out.height, scale), 'image/png')
+      else download(fileName, out.text, info.mime)
+    } catch (e) {
+      kit.toast(`Could not make the file: ${describeError(e)}`, 'error')
+    }
+  }
+  const copy = async () => kit.toast((await copyText(out.text)) ? 'Copied' : 'Copy was blocked. Download the file instead.', 'info')
+
+  return (
+    <Dialog
+      title="Export"
+      size="large"
+      className="export"
+      onClose={props.onClose}
+      footer={
+        <>
+          <button className="btn" onClick={props.onClose}>Close</button>
+          {isText && !image && <button className="btn" onClick={() => void copy()}><Icon name="copy" size={15} /> Copy</button>}
+          <button className="btn primary" onClick={() => void save()}><Icon name="download" size={15} /> Download {fileName}</button>
+        </>
+      }
+    >
+      <div className="export-grid">
+        <fieldset className="formats">
+          <legend>Format</legend>
+          {EXPORT_FORMATS.map((f) => (
+            <label key={f.id} className={`format${f.id === format ? ' on' : ''}`}>
+              <input type="radio" name="export-format" checked={f.id === format} onChange={() => setFormat(f.id)} />
+              <b>{f.label}</b>
+              <span>{f.description}</span>
+            </label>
+          ))}
+        </fieldset>
+        <div className="export-side">
+          <p className="hint"><b>Leaves out:</b> {info.loses}</p>
+          <div className="options">
+            {format === 'markdown' && <Switch checked={!!opts.markdown.extras} onChange={(extras) => patch('markdown', { extras })} label="Keep the layout and extra fields in a hidden comment" help="So the note can be opened here again without losing anything." />}
+            {format === 'csv' && (
+              <>
+                <Row label="Separator"><Seg label="Separator" value={opts.csv.delimiter ?? ','} onChange={(delimiter) => patch('csv', { delimiter })} options={DELIMS} /></Row>
+                <Switch checked={!!opts.csv.roleIds} onChange={(roleIds) => patch('csv', { roleIds })} label="Add role ids to the column headings" help="Makes an import after editing match the same roles." />
+                <Switch checked={!!opts.csv.allSteps} onChange={(allSteps) => patch('csv', { allSteps })} label="Include start, decision and end steps" />
+                <Switch checked={!!opts.csv.lane} onChange={(lane) => patch('csv', { lane })} label="Lane column" />
+                <Switch checked={!!opts.csv.details} onChange={(details) => patch('csv', { details })} label="Description, time limit and notes columns" />
+              </>
+            )}
+            {format === 'board' && (
+              <>
+                <Row label="Group by"><Seg label="Group by" value={opts.board.group ?? 'lane'} onChange={(group) => patch('board', { group })} options={[['lane', 'Lane'], ['process', 'Process'], ['none', 'Nothing']]} /></Row>
+                <Row label="Separator"><Seg label="Separator" value={opts.board.delimiter ?? ','} onChange={(delimiter) => patch('board', { delimiter })} options={DELIMS} /></Row>
+                <Switch checked={!!opts.board.people} onChange={(people) => patch('board', { people })} label="Owner and RACI columns" />
+                <Switch checked={!!opts.board.dependsOn} onChange={(dependsOn) => patch('board', { dependsOn })} label="Depends on column" />
+                <Switch checked={!!opts.board.status} onChange={(status) => patch('board', { status })} label="Status column (Not started)" />
+                <Switch checked={!!opts.board.details} onChange={(details) => patch('board', { details })} label="Description, time limit and notes columns" />
+                <Switch checked={!!opts.board.milestones} onChange={(milestones) => patch('board', { milestones })} label="Include start, decision and end steps as milestones" />
+                <Switch checked={!!opts.board.stepId} onChange={(stepId) => patch('board', { stepId })} label="Step id column" help="Handy for matching rows when you import changes back." />
+              </>
+            )}
+            {image && (
+              <>
+                <Row label="Colours"><Seg label="Colours" value={opts.svg.theme ?? 'light'} onChange={(theme) => patch('svg', { theme })} options={[['light', 'Light'], ['dark', 'Dark']]} /></Row>
+                <Switch checked={opts.svg.title !== false} onChange={(title) => patch('svg', { title })} label="Process name above the diagram" />
+              </>
+            )}
+            {format === 'png' && <Row label="Size"><Seg label="Size" value={String(scale) as '1' | '2' | '3'} onChange={(v) => setScale(Number(v))} options={[['1', 'Small'], ['2', 'Sharp'], ['3', 'Large']]} /></Row>}
+          </div>
+          {out.warnings.length > 0 && <ul className="warnings">{out.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
+          <div className="export-preview" aria-label="Preview">
+            {image
+              ? <img alt="Preview of the diagram" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(out.text)}`} />
+              : <pre>{out.text.length > 40000 ? `${out.text.slice(0, 40000)}\n… (the file is longer than this preview)` : out.text}</pre>}
+          </div>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+const Row = (props: { label: string; children: React.ReactNode }) => <div className="setting"><span className="setting-label">{props.label}</span>{props.children}</div>
+
+// ---- GitHub ----
+
+export function GitHubDialog(props: { prefill?: SavedConnection; onConnect(cfg: GitHubConfig, remember: boolean): Promise<boolean>; onClose(): void }) {
+  const first = props.prefill ?? savedConnections()[0]
+  const [repo, setRepo] = useState(first ? `${first.owner}/${first.repo}` : '')
+  const [branch, setBranch] = useState(first?.branch ?? '')
+  const [folder, setFolder] = useState(first?.path ?? '')
+  const [token, setToken] = useState(props.prefill?.token ?? '')
+  const [remember, setRemember] = useState(!!props.prefill?.token)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => (props.prefill ? document.getElementById('f-gh-token') : input.current)?.focus(), [props.prefill])
+
+  const parsed = parseRepo(repo)
+  const go = async () => {
+    if (!parsed) return setError('Enter the repository as owner/name, or paste its address.')
+    if (!token.trim()) return setError('A token is needed. See the steps below.')
+    setBusy(true)
+    setError(undefined)
+    try {
+      const done = await props.onConnect({ token: token.trim(), owner: parsed.owner, repo: parsed.repo, branch: branch.trim() || parsed.branch, path: folder.trim() || parsed.path }, remember)
+      if (done) props.onClose()
+    } catch (e) {
+      setError(describeError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      title="Connect to GitHub"
+      onClose={props.onClose}
+      footer={
+        <>
+          <button className="btn" onClick={props.onClose}>Cancel</button>
+          <button className="btn primary" disabled={busy} onClick={() => void go()}>{busy ? 'Connecting…' : 'Connect'}</button>
+        </>
+      }
+    >
+      <form onSubmit={(e) => (e.preventDefault(), void go())} autoComplete="off">
+        <label className="field">
+          <span>Repository</span>
+          <input ref={input} id="f-gh-repo" placeholder="owner/name  or  https://github.com/owner/name" value={repo} onChange={(e) => setRepo(e.target.value)} />
+        </label>
+        <div className="row2">
+          <label className="field">
+            <span>Branch <small>(optional)</small></span>
+            <input id="f-gh-branch" placeholder={parsed?.branch ?? 'the default branch'} value={branch} onChange={(e) => setBranch(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>Folder <small>(optional)</small></span>
+            <input id="f-gh-folder" placeholder={parsed?.path ?? 'the whole repository'} value={folder} onChange={(e) => setFolder(e.target.value)} />
+          </label>
+        </div>
+        <label className="field">
+          <span>Access token</span>
+          <input id="f-gh-token" type="password" autoComplete="off" spellCheck={false} placeholder="github_pat_…" value={token} onChange={(e) => setToken(e.target.value)} />
+        </label>
+        <Switch checked={remember} onChange={setRemember} label="Remember the token on this device" help="Kept unencrypted in this browser so you do not have to paste it again. Leave it off on a shared computer. The repository name is always remembered, never the token unless you tick this." />
+        {error && <p className="problem" role="alert">{error}</p>}
+        <details className="how">
+          <summary>How do I get a token?</summary>
+          <ol>
+            <li>On GitHub open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Settings → Developer settings → Fine-grained tokens → Generate new token</a>.</li>
+            <li>Under <b>Repository access</b> choose <b>Only select repositories</b> and pick this one.</li>
+            <li>Under <b>Permissions → Repository</b> set <b>Contents</b> to <b>Read and write</b>. Nothing else is needed.</li>
+            <li>Give it an expiry date, generate it, and paste it above.</li>
+          </ol>
+          <p className="hint">The token is sent only to GitHub, from this page. Every save becomes a commit on the branch, and you can read the history on GitHub.</p>
+        </details>
+      </form>
+    </Dialog>
+  )
+}

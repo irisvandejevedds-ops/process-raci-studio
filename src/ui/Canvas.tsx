@@ -1,0 +1,299 @@
+// The swimlane diagram. Built on React Flow; every step has handles on all four sides so that
+// links can be dragged from any side, and a link can be dropped on empty space to start a new step there.
+import { createContext, forwardRef, memo, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import {
+  Background, BackgroundVariant, ConnectionMode, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, useNodesState, useReactFlow,
+  type Connection, type Edge, type Node, type NodeChange, type NodeProps, type OnConnectEnd,
+} from '@xyflow/react'
+import { bandAt, sides } from '../layout'
+import { NODE_H, NODE_W, layout, lettersFor, needsRaci, type Letter, type Point, type ProcessFile, type Step } from '../model'
+import type { Settings } from '../settings'
+
+export type Selection = { kind: 'step'; id: string } | { kind: 'link'; id: string } | null
+
+export interface CanvasApi {
+  fit(): void
+  center(id: string): void
+  /** pans only when the step is out of view or near the edge */
+  reveal(id: string): void
+}
+
+export interface CanvasProps {
+  file: ProcessFile
+  /** changes when a different process is opened, so the view is fitted again */
+  docKey: string
+  selection: Selection
+  issues: Map<string, string[]>
+  roleNames: Map<string, string>
+  focusRole?: string
+  settings: Pick<Settings, 'edgeStyle' | 'snap' | 'minimap' | 'nodeDetail'>
+  wide: boolean
+  onSelect(sel: Selection): void
+  onMove(id: string, at: Point): void
+  onConnect(source: string, target: string): void
+  /** a new step: after `source` when given, placed at the canvas position `at` */
+  onCreate(source: string | undefined, at: Point): void
+  onAddAfter(id: string): void
+  onEditRequest(sel: NonNullable<Selection>): void
+}
+
+const Actions = createContext<{ add(id: string): void }>({ add: () => {} })
+
+const SIDES = [['l', Position.Left], ['r', Position.Right], ['t', Position.Top], ['b', Position.Bottom]] as const
+
+interface StepData extends Record<string, unknown> {
+  id: string
+  label: string
+  kind: string
+  active: boolean
+  dim: boolean
+  issue?: string
+  letters?: string
+  detail?: string
+  tip: string
+}
+
+const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
+  const actions = useContext(Actions)
+  const diamond = data.kind === 'decision'
+  return (
+    <div className={`step ${data.kind.startsWith('x-') ? 'custom' : data.kind}${data.active ? ' active' : ''}${data.issue ? ' warn' : ''}${data.dim ? ' dim' : ''}`} title={data.tip}>
+      {diamond && (
+        <svg className="shape" viewBox="0 0 136 58" preserveAspectRatio="none" aria-hidden="true">
+          <polygon points="68,1.5 134.5,29 68,56.5 1.5,29" />
+        </svg>
+      )}
+      {SIDES.map(([id, position]) => <Handle key={id} id={id} type="source" position={position} />)}
+      <span className="step-label">{data.label || 'Untitled step'}</span>
+      {data.detail && <span className="step-detail">{data.detail}</span>}
+      {data.letters && <span className="step-letters" aria-hidden="true">{[...data.letters].map((l, i) => <i key={i} className={`badge ${l}`}>{l}</i>)}</span>}
+      {data.issue && <span className="flag" aria-hidden="true">!</span>}
+      {data.active && data.kind !== 'end' && (
+        <button className="step-add nodrag nopan" aria-label="Add a step after this one" title="Add a step after this one" onClick={(e) => (e.stopPropagation(), actions.add(data.id))}>+</button>
+      )}
+    </div>
+  )
+})
+
+interface LaneData extends Record<string, unknown> { name: string; odd: boolean; color?: string; drop: boolean }
+
+const LaneNode = memo(function LaneNode({ data }: NodeProps<Node<LaneData>>) {
+  return (
+    <div className={`lane${data.odd ? ' odd' : ''}${data.drop ? ' drop' : ''}`} style={data.color ? ({ '--lane-color': data.color } as React.CSSProperties) : undefined}>
+      <span className="lane-name">{data.name}</span>
+    </div>
+  )
+})
+
+const nodeTypes = { step: StepNode, lane: LaneNode }
+
+const NAMES: Record<Letter, string> = { R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' }
+const ORDER: Letter[] = ['R', 'A', 'C', 'I']
+
+function describe(step: Step, roles: Map<string, string>): { detail?: string; tip: string } {
+  const parts = ORDER.map((l) => ({ l, names: (step.raci?.[l] ?? []).map((r) => roles.get(r) ?? r) })).filter((p) => p.names.length)
+  const tip = [`${step.label || 'Untitled step'} (${step.type})`, ...parts.map((p) => `${NAMES[p.l]}: ${p.names.join(', ')}`)].join('\n')
+  return { tip, detail: parts.length ? parts.map((p) => `${p.l} ${p.names.join(', ')}`).join('  ') : undefined }
+}
+
+function flowGraph(props: CanvasProps, dropLane: number | undefined) {
+  const { file, selection, issues, roleNames, focusRole, settings } = props
+  const L = layout(file)
+  const selectedStep = selection?.kind === 'step' ? selection.id : undefined
+  const lanes: Node[] = L.bands.map((b, i) => ({
+    id: `lane:${b.id ?? ''}`,
+    type: 'lane',
+    position: { x: 0, y: b.y },
+    width: L.width,
+    height: b.h,
+    data: { name: b.name, odd: i % 2 === 1, color: file.lanes?.find((l) => l.id === b.id)?.metadata?.color as string | undefined, drop: dropLane === i } satisfies LaneData,
+    draggable: false,
+    selectable: false,
+    focusable: false,
+    zIndex: -1,
+    style: { pointerEvents: 'none' },
+  }))
+  const steps: Node[] = file.nodes.map((s) => {
+    const mine = focusRole ? lettersFor(s, focusRole) : []
+    const { detail, tip } = describe(s, roleNames)
+    const data: StepData = {
+      id: s.id,
+      label: s.label,
+      kind: s.type,
+      active: s.id === selectedStep,
+      dim: !!focusRole && !mine.length,
+      issue: issues.get(s.id)?.join('. '),
+      letters: mine.length ? mine.join('') : undefined,
+      detail: settings.nodeDetail === 'none' || !needsRaci(s) && !s.raci ? undefined : settings.nodeDetail === 'responsible' ? (s.raci?.R?.length ? `R ${s.raci.R.map((r) => roleNames.get(r) ?? r).join(', ')}` : undefined) : detail,
+      tip,
+    }
+    return {
+      id: s.id,
+      type: 'step',
+      position: L.at.get(s.id)!,
+      width: NODE_W,
+      height: NODE_H,
+      selected: data.active,
+      ariaLabel: `${s.label || 'Untitled step'}, ${s.type}`,
+      data,
+    }
+  })
+  const type = settings.edgeStyle === 'bezier' ? 'default' : settings.edgeStyle
+  const edges: Edge[] = file.edges.map((e) => {
+    const a = L.at.get(e.source)
+    const b = L.at.get(e.target)
+    const s = a && b ? sides(a, b) : { from: 'r' as const, to: 'l' as const }
+    return {
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      sourceHandle: s.from,
+      targetHandle: s.to,
+      label: e.label ?? e.condition,
+      type,
+      selected: selection?.kind === 'link' && selection.id === e.id,
+      interactionWidth: 28,
+      markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18 },
+    }
+  })
+  return { L, nodes: [...lanes, ...steps], edges }
+}
+
+const MINIMAP_COLOR: Record<string, string> = { start: '#2f9e6a', end: '#8a6d3b', decision: '#c58b1a', task: '#6b8caf' }
+
+export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, ref) {
+  const { file, docKey, wide, settings } = props
+  const flow = useReactFlow()
+  const box = useRef<HTMLDivElement>(null)
+  const [dropLane, setDropLane] = useState<number>()
+  const graph = useMemo(
+    () => flowGraph(props, dropLane),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [file, props.selection, props.issues, props.roleNames, props.focusRole, settings.edgeStyle, settings.nodeDetail, dropLane],
+  )
+  const [nodes, setNodes, onNodesChange] = useNodesState(graph.nodes)
+  useEffect(() => {
+    // keep React Flow's own measurements while the file changes underneath
+    setNodes((old) => graph.nodes.map((n) => ({ ...old.find((o) => o.id === n.id), ...n })))
+  }, [graph, setNodes])
+
+  const start = useCallback(() => {
+    if (wide) {
+      flow.fitView({ padding: 0.06, maxZoom: 1.1 })
+      return
+    }
+    // on a phone keep the labels readable and let the person pan
+    const height = box.current?.clientHeight ?? 400
+    const zoom = Math.min(0.7, Math.max(0.5, (height - 16) / Math.max(graph.L.height, 1)))
+    flow.setViewport({ x: 6, y: 8, zoom })
+  }, [flow, wide, graph.L.height])
+
+  const first = useRef(true)
+  useEffect(() => {
+    if (first.current) {
+      first.current = false
+      return
+    }
+    const t = setTimeout(start, 80)
+    return () => clearTimeout(t)
+    // only when another process is opened
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docKey])
+
+  useImperativeHandle(ref, () => {
+    const center = (id: string) => {
+      const at = graph.L.at.get(id)
+      if (!at) return
+      flow.setCenter(at.x + NODE_W / 2, at.y + NODE_H / 2, { zoom: Math.max(flow.getZoom(), 0.8), duration: 300 })
+    }
+    return {
+      fit: () => flow.fitView({ padding: 0.06, maxZoom: 1.1, duration: 250 }),
+      center,
+      reveal: (id) => {
+        const at = graph.L.at.get(id)
+        const el = box.current
+        if (!at || !el) return
+        const { x, y, zoom } = flow.getViewport()
+        const m = 28
+        const left = at.x * zoom + x
+        const top = at.y * zoom + y
+        if (left < m || top < m || left + NODE_W * zoom > el.clientWidth - m || top + NODE_H * zoom > el.clientHeight - m) center(id)
+      },
+    }
+  }, [flow, graph.L])
+
+  const changes = (list: NodeChange[]) => {
+    onNodesChange(list)
+    for (const c of list) if (c.type === 'select' && c.selected && !c.id.startsWith('lane:')) props.onSelect({ kind: 'step', id: c.id })
+  }
+
+  const drop: OnConnectEnd = (event, state) => {
+    // a link let go over empty space starts a new step there
+    if (state.isValid || !state.fromNode) return
+    const e = event as MouseEvent & TouchEvent
+    const point = 'changedTouches' in e && e.changedTouches?.length ? e.changedTouches[0] : (e as MouseEvent)
+    const target = (event.target as HTMLElement | null)?.closest?.('.react-flow__node')
+    if (target) return
+    const at = flow.screenToFlowPosition({ x: point.clientX, y: point.clientY })
+    props.onCreate(state.fromNode.id, { x: at.x - NODE_W / 2, y: at.y - NODE_H / 2 })
+  }
+
+  const actions = useMemo(() => ({ add: props.onAddAfter }), [props.onAddAfter])
+
+  return (
+    <Actions.Provider value={actions}>
+      <div
+        className="canvas"
+        ref={box}
+        onKeyDownCapture={(e) => {
+          // arrow keys are for walking through the process (handled by the app), not for nudging a step
+          if (e.key.startsWith('Arrow') && (e.target as HTMLElement).closest?.('.react-flow__node')) e.stopPropagation()
+        }}
+        onDoubleClick={(e) => {
+          if (!(e.target as HTMLElement).classList.contains('react-flow__pane')) return
+          const at = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY })
+          props.onCreate(undefined, { x: at.x - NODE_W / 2, y: at.y - NODE_H / 2 })
+        }}
+      >
+        <ReactFlow
+          nodes={nodes}
+          edges={graph.edges}
+          nodeTypes={nodeTypes}
+          onNodesChange={changes}
+          onNodeClick={(_, n) => n.type === 'step' && props.onSelect({ kind: 'step', id: n.id })}
+          onNodeDoubleClick={(_, n) => n.type === 'step' && props.onEditRequest({ kind: 'step', id: n.id })}
+          onEdgeClick={(_, e) => props.onSelect({ kind: 'link', id: e.id })}
+          onEdgeDoubleClick={(_, e) => props.onEditRequest({ kind: 'link', id: e.id })}
+          onPaneClick={() => props.onSelect(null)}
+          onNodeDrag={(_, n) => {
+            const band = bandAt(graph.L, n.position.y + NODE_H / 2)
+            setDropLane(band?.index)
+          }}
+          onNodeDragStop={(_, n) => {
+            setDropLane(undefined)
+            props.onMove(n.id, n.position)
+          }}
+          onInit={start}
+          onConnect={(c: Connection) => c.source && c.target && props.onConnect(c.source, c.target)}
+          onConnectEnd={drop}
+          connectionMode={ConnectionMode.Loose}
+          connectionRadius={34}
+          nodesConnectable
+          snapToGrid={settings.snap}
+          snapGrid={[8, 8]}
+          zoomOnDoubleClick={false}
+          deleteKeyCode={null}
+          selectNodesOnDrag={false}
+          nodeDragThreshold={4}
+          minZoom={0.25}
+          maxZoom={1.8}
+        >
+          <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} />
+          <Controls showInteractive={false} position={wide ? 'bottom-left' : 'top-right'} />
+          {settings.minimap && wide && <MiniMap pannable zoomable position="bottom-right" nodeColor={(n) => (n.type === 'lane' ? 'transparent' : MINIMAP_COLOR[(n.data as StepData).kind] ?? '#6b8caf')} maskColor="rgba(120,130,140,.18)" />}
+        </ReactFlow>
+      </div>
+    </Actions.Provider>
+  )
+})
+

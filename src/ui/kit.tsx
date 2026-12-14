@@ -126,6 +126,19 @@ export function KitProvider({ children }: { children: ReactNode }) {
   const [ask, setAsk] = useState<{ o: ConfirmOptions; done: (v: string) => void } | null>(null)
   const [query, setQuery] = useState<{ o: PromptOptions; done: (v: string | null) => void } | null>(null)
   const next = useRef(1)
+  const box = useRef<HTMLDivElement>(null)
+  // toasts live in the browser's top layer, so they show above an open dialog too
+  useEffect(() => {
+    const el = box.current as (HTMLElement & { showPopover?: () => void; hidePopover?: () => void }) | null
+    if (!el?.showPopover) return
+    try {
+      const shown = el.matches(':popover-open')
+      if (shown) el.hidePopover?.()
+      if (toasts.length) el.showPopover()
+    } catch {
+      /* older browsers: the toasts simply show in the page */
+    }
+  }, [toasts])
   const toast = useCallback<Kit['toast']>((text, kind = 'info', action) => {
     const id = next.current++
     setToasts((t) => [...t.slice(-3), { id, text, kind, action }])
@@ -137,7 +150,7 @@ export function KitProvider({ children }: { children: ReactNode }) {
   return (
     <KitContext.Provider value={kit}>
       {children}
-      <div className="toasts" role="status" aria-live="polite">
+      <div ref={box} className="toasts" role="status" aria-live="polite" {...{ popover: 'manual' }}>
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`}>
             <span>{t.text}</span>
@@ -222,4 +235,40 @@ export function useWide(min = 860) {
     return () => m.removeEventListener('change', on)
   }, [query])
   return wide
+}
+
+/** Copies text to the clipboard. Falls back to the old way where the clipboard API is blocked (for example inside a frame). */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.cssText = 'position:fixed;top:0;left:0;opacity:0'
+    document.body.appendChild(area)
+    area.select()
+    let ok = false
+    try {
+      ok = document.execCommand('copy')
+    } catch {
+      ok = false
+    }
+    area.remove()
+    return ok
+  }
+}
+
+/** Offers text or a blob as a file download. */
+export function download(name: string, data: string | Blob, mime = 'text/plain'): void {
+  const blob = typeof data === 'string' ? new Blob([data], { type: `${mime};charset=utf-8` }) : data
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 2000)
 }
