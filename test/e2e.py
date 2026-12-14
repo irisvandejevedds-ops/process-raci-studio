@@ -179,6 +179,12 @@ STORED = """async (path) => {
   return row ? row.content : null
 }"""
 
+PUT_STORED = """async ([path, content]) => {
+  const db = await new Promise((res, rej) => { const r = indexedDB.open('raci-studio'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })
+  await new Promise((res, rej) => { const q = db.transaction('files', 'readwrite').objectStore('files').put({ path, content, revision: 'r' + Date.now() }); q.onsuccess = () => res(); q.onerror = () => rej(q.error) })
+  db.close()
+}"""
+
 LIST_STORED = """async () => {
   const db = await new Promise((res, rej) => { const r = indexedDB.open('raci-studio'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })
   const rows = await new Promise((res, rej) => { const q = db.transaction('files').objectStore('files').getAllKeys(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error) })
@@ -697,6 +703,464 @@ def shortcuts(app):
     check("the open process is now that file", "invoice copy.raci.json" in app.dialog().locator(".facts").inner_text(), app.dialog().locator(".facts").inner_text())
     app.key("Escape")
     check("no console errors", not app.errors, app.errors)
+
+
+@section
+def files(app):
+    """The welcome screen, creating a process, the file list (filter, rename, copy, delete, check) and the unsaved-changes guard."""
+    app.open()
+    app.menu("More", "^Close this process")
+    app.pg.wait_for_timeout(300)
+    check("closing a process shows the welcome screen", app.pg.locator(".welcome").count() == 1 and "Try the sample" in app.pg.locator(".welcome").inner_text())
+    check("it says where processes are kept", "This browser" in app.pg.locator(".welcome").inner_text())
+    check("the toolbar offers New and Import, not editing buttons", app.pg.locator("header .btn", has_text="New").count() == 1 and app.pg.locator("header .btn", has_text="Export").count() == 0)
+    app.pg.screenshot(path=str(SHOTS / "files-welcome.png"))
+
+    app.pg.locator(".welcome").get_by_role("button", name="New process").click()
+    app.pg.wait_for_timeout(250)
+    check("New process puts the cursor in the name", app.pg.evaluate("document.activeElement.id") == "f-new-name")
+    check("the templates are offered", app.pg.locator("label.template").count() >= 4, app.pg.locator("label.template").count())
+    app.pg.screenshot(path=str(SHOTS / "files-new.png"))
+    app.pg.keyboard.type("Employee onboarding")
+    app.pg.locator("label.template").filter(has=app.pg.locator("b", has_text=re.compile("^Approval$"))).click()
+    app.dialog().get_by_role("button", name="Create").click()
+    app.pg.wait_for_timeout(500)
+    check("it opens the new process from the template", app.pg.locator(".doc-title").inner_text() == "Employee onboarding" and app.nodes() == 8 and app.lanes() == 2, (app.pg.locator(".doc-title").inner_text(), app.nodes(), app.lanes()))
+    check("a template starts with no problems", "All clear" in app.pg.locator(".problems-btn").inner_text(), app.pg.locator(".problems-btn").inner_text())
+    app.settle()
+    check("and it is saved as a file by itself", app.stored_doc("employee-onboarding.raci.json") is not None, app.pg.evaluate(LIST_STORED))
+    check("the file matches the schema", valid(app.stored_doc("employee-onboarding.raci.json")))
+
+    # the file list
+    app.key("b")
+    app.pg.wait_for_timeout(300)
+    names = app.pg.locator(".explorer .file-name").all_inner_texts()
+    check("the file list shows both processes", sorted(names) == ["employee-onboarding", "invoice-approval"], names)
+    check("the open one is marked", app.pg.locator(".explorer .file.active .file-name").inner_text() == "employee-onboarding")
+    app.pg.screenshot(path=str(SHOTS / "files-explorer.png"))
+    app.pg.get_by_placeholder("Filter files").fill("invo")
+    check("the filter narrows the list", app.pg.locator(".explorer .file").count() == 1)
+    app.pg.get_by_placeholder("Filter files").fill("zzz")
+    check("and says when nothing matches", "No file matches" in app.pg.locator(".explorer").inner_text())
+    app.pg.get_by_placeholder("Filter files").fill("")
+
+    app.pg.get_by_role("button", name="Actions for employee-onboarding").click()
+    app.pg.get_by_role("menuitem", name="Rename…").click()
+    app.pg.wait_for_timeout(250)
+    check("Rename asks for the new name", "Rename employee-onboarding.raci.json" in app.dialog().inner_text())
+    app.dialog().locator("input").fill("hiring")
+    app.dialog().get_by_role("button", name="Rename").click()
+    app.pg.wait_for_timeout(500)
+    check("the file is renamed in the list and in storage", "hiring" in app.pg.locator(".explorer .file-name").all_inner_texts() and app.stored("hiring.raci.json") is not None and app.stored("employee-onboarding.raci.json") is None, app.pg.evaluate(LIST_STORED))
+    check("the open process follows the rename", app.pg.locator(".explorer .file.active .file-name").inner_text() == "hiring")
+
+    app.pg.get_by_role("button", name="Actions for hiring").click()
+    app.pg.get_by_role("menuitem", name="Duplicate").click()
+    app.pg.wait_for_timeout(500)
+    check("Duplicate makes a copy next to it", "hiring-copy" in " ".join(app.pg.locator(".explorer .file-name").all_inner_texts()) or "employee-onboarding-copy" in " ".join(app.pg.locator(".explorer .file-name").all_inner_texts()), app.pg.locator(".explorer .file-name").all_inner_texts())
+    copy = [n for n in app.pg.evaluate(LIST_STORED) if "copy" in n]
+    check("the copy has its own name inside", copy and app.stored_doc(copy[0])["name"].endswith("copy") and app.stored_doc(copy[0])["id"] != app.stored_doc("hiring.raci.json")["id"], copy)
+    base = copy[0].replace(".raci.json", "") if copy else "x"
+    app.pg.get_by_role("button", name=f"Actions for {base}").click()
+    app.pg.get_by_role("menuitem", name="Delete…").click()
+    app.pg.wait_for_timeout(250)
+    check("Delete asks first", "Delete" in app.dialog().inner_text() and "cannot be undone" in app.dialog().inner_text(), app.dialog().inner_text())
+    app.dialog().get_by_role("button", name="Delete", exact=True).click()
+    app.pg.wait_for_timeout(400)
+    check("and then removes it", app.stored(copy[0]) is None and base not in app.pg.locator(".explorer .file-name").all_inner_texts(), app.pg.evaluate(LIST_STORED))
+
+    # a table sitting in the store can be listed and imported
+    app.pg.evaluate(PUT_STORED, ["table.csv", "Step,Clerk\nOne,R\nTwo,A\n"])
+    app.pg.get_by_role("button", name="Refresh the file list").click()
+    app.pg.wait_for_timeout(400)
+    check("a CSV file shows in the list marked as an import", app.pg.locator(".explorer .file", has_text="table.csv").locator(".tag", has_text="import").count() == 1)
+    app.pg.locator(".explorer .file", has_text="table.csv").locator(".file-main").click()
+    app.pg.wait_for_timeout(500)
+    check("opening it imports it as a new process", app.nodes() == 2 and app.pg.locator(".doc-title").inner_text() == "Table", (app.nodes(), app.pg.locator(".doc-title").inner_text()))
+    app.settle()
+    check("which is then kept as a process file", app.stored("table.raci.json") is not None, app.pg.evaluate(LIST_STORED))
+
+    # check all files
+    app.pg.get_by_role("button", name="Check all files").click()
+    app.pg.wait_for_timeout(800)
+    check("Check all files reports in a toast and marks each file", any("files" in t for t in app.toast()) and app.pg.locator(".explorer .file .tag").count() >= 3, (app.toast(), app.pg.locator(".explorer .file .tag").count()))
+
+    # the guard
+    app.menu("More", "^Settings")
+    app.pg.get_by_label("Save automatically").uncheck()
+    app.dialog().get_by_role("button", name="Done").click()
+    app.pick("one")
+    app.pg.locator("#f-label").fill("Edited but not saved")
+    app.pg.locator("#f-label").blur()
+    app.pg.locator(".explorer .file", has_text="invoice-approval").locator(".file-main").click()
+    app.pg.wait_for_timeout(300)
+    check("opening another file with unsaved changes asks first", "Save your changes first?" in app.dialog().inner_text(), app.dialog().inner_text() if app.dialog().count() else "no dialog")
+    app.dialog().get_by_role("button", name="Cancel").click()
+    app.pg.wait_for_timeout(200)
+    check("Cancel stays on the same process with the edit intact", app.pg.locator(".doc-title").inner_text() == "Table" and "Edited but not saved" in app.pg.locator(".step.active, .react-flow__node-step").first.inner_text() + app.pg.locator(".react-flow").inner_text())
+    app.pg.locator(".explorer .file", has_text="invoice-approval").locator(".file-main").click()
+    app.dialog().get_by_role("button", name="Discard changes").click()
+    app.pg.wait_for_timeout(500)
+    check("Discard drops the edit and opens the other file", app.pg.locator(".doc-title").inner_text() == "Invoice approval" and "Edited but not saved" not in (app.stored("table.raci.json") or ""))
+    app.pick("check")
+    app.pg.locator("#f-label").fill("Saved by the guard")
+    app.pg.locator("#f-label").blur()
+    app.pg.locator(".explorer .file", has_text="hiring").locator(".file-main").click()
+    app.dialog().get_by_role("button", name="Save", exact=True).click()
+    app.pg.wait_for_timeout(600)
+    check("Save keeps the edit and then opens the other file", app.pg.locator(".doc-title").inner_text() == "Employee onboarding" and "Saved by the guard" in app.stored("invoice-approval.raci.json"), app.pg.locator(".doc-title").inner_text())
+    check("no console errors", not app.errors, app.errors)
+
+
+# A folder on the computer, played by the browser's private file system: the app calls showDirectoryPicker()
+# and gets a real directory handle for "proj", which the tests can also read and write directly.
+OPFS_INIT = """window.showDirectoryPicker = async () => { const root = await navigator.storage.getDirectory(); return root.getDirectoryHandle('proj', { create: true }) }"""
+OPFS_DIR = """async (parts, create) => { let d = await navigator.storage.getDirectory(); for (const p of ['proj', ...parts]) d = await d.getDirectoryHandle(p, { create }); return d }"""
+OPFS_READ = """async (path) => {
+  const parts = path.split('/'); const name = parts.pop(); let d = await navigator.storage.getDirectory()
+  try { for (const p of ['proj', ...parts]) d = await d.getDirectoryHandle(p); return await (await (await d.getFileHandle(name)).getFile()).text() } catch (e) { return null }
+}"""
+OPFS_WRITE = """async ([path, text]) => {
+  const parts = path.split('/'); const name = parts.pop(); let d = await navigator.storage.getDirectory()
+  for (const p of ['proj', ...parts]) d = await d.getDirectoryHandle(p, { create: true })
+  const w = await (await d.getFileHandle(name, { create: true })).createWritable(); await w.write(text); await w.close()
+}"""
+OPFS_RESET = """async () => { const root = await navigator.storage.getDirectory(); try { await root.removeEntry('proj', { recursive: true }) } catch (e) {} }"""
+
+
+def tiny(id, name, step="Do the thing"):
+    return json.dumps({
+        "schemaVersion": 1, "id": id, "name": name, "roles": [{"id": "ann", "name": "Ann"}],
+        "nodes": [{"id": "s1", "type": "start", "label": "Start"}, {"id": "t1", "type": "task", "label": step, "raci": {"R": ["ann"], "A": ["ann"]}}, {"id": "e1", "type": "end", "label": "Done"}],
+        "edges": [{"id": "l1", "source": "s1", "target": "t1"}, {"id": "l2", "source": "t1", "target": "e1"}],
+    }, indent=2)
+
+
+@section
+def folder(app):
+    """A folder on the computer: listing, opening, saving to disk, new files in subfolders, outside changes, conflicts, recents."""
+    app.open()
+    app.pg.evaluate(OPFS_RESET)
+    app.pg.evaluate(OPFS_WRITE, ["existing.raci.json", tiny("existing", "Existing process")])
+    app.pg.evaluate(OPFS_WRITE, ["notes/other.raci.json", tiny("other", "Other process", "Other thing")])
+    app.pg.evaluate(OPFS_WRITE, ["readme.txt", "not a process"])
+    app.key("b")
+    app.pg.get_by_role("button", name="Change where processes are kept").click()
+    app.pg.get_by_role("menuitem", name="A folder on this computer…").click()
+    app.pg.wait_for_timeout(700)
+    check("the folder's name is shown as the place", "proj" in app.pg.locator(".explorer-head").inner_text(), app.pg.locator(".explorer-head").inner_text())
+    names = sorted(app.pg.locator(".explorer .file-name").all_inner_texts())
+    check("its processes are listed, subfolders included, other files left out", names == ["existing", "other"], names)
+    check("subfolders are shown as folders", app.pg.locator(".explorer .folder", has_text="notes").count() == 1)
+    app.pg.screenshot(path=str(SHOTS / "folder-list.png"))
+
+    app.pg.locator(".explorer .file", has_text="existing").locator(".file-main").click()
+    app.pg.wait_for_selector('.react-flow__node-step[data-id="t1"]')
+    check("a file from the folder opens", app.pg.locator(".doc-title").inner_text() == "Existing process" and app.nodes() == 3)
+    check("the status is a saved file, not a commit", "Saved" in app.pg.locator(".status").inner_text())
+    app.pick("t1")
+    app.pg.locator("#f-label").fill("Do the thing well")
+    app.settle()
+    disk = app.pg.evaluate(OPFS_READ, "existing.raci.json")
+    check("an edit is written to the file on disk by itself", "Do the thing well" in disk, disk[:200])
+    check("the file on disk matches the schema", valid(json.loads(disk)))
+
+    # a new process in a subfolder
+    app.pg.get_by_role("button", name="New process in notes").click()
+    app.pg.wait_for_timeout(250)
+    check("the new-process dialog knows the folder", "notes" in app.dialog().inner_text())
+    app.pg.keyboard.type("Fresh start")
+    app.dialog().get_by_role("button", name="Create").click()
+    app.pg.wait_for_timeout(500)
+    app.settle()
+    disk = app.pg.evaluate(OPFS_READ, "notes/fresh-start.raci.json")
+    check("it is created inside that subfolder on disk", disk is not None and json.loads(disk)["name"] == "Fresh start", disk)
+
+    # a change made by another program is picked up when the window is used again
+    app.pg.locator(".explorer .file", has_text="existing").locator(".file-main").click()
+    app.pg.wait_for_selector('.react-flow__node-step[data-id="t1"]')
+    app.pg.wait_for_timeout(300)
+    app.pg.evaluate(OPFS_WRITE, ["existing.raci.json", tiny("existing", "Existing process", "Changed outside")])
+    app.pg.evaluate("window.dispatchEvent(new Event('focus'))")
+    app.pg.wait_for_timeout(700)
+    check("an outside change to a clean file is loaded", "Changed outside" in app.node("t1").inner_text(), app.node("t1").inner_text())
+    check("and a toast says so", any("changed outside" in t.lower() for t in app.toast()), app.toast())
+
+    # with unsaved edits, the save asks what to do
+    app.menu("More", "^Settings")
+    app.pg.get_by_label("Save automatically").uncheck()
+    app.dialog().get_by_role("button", name="Done").click()
+    app.pick("t1")
+    app.pg.locator("#f-label").fill("Mine")
+    app.pg.locator("#f-label").blur()
+    app.pg.evaluate(OPFS_WRITE, ["existing.raci.json", tiny("existing", "Existing process", "Theirs")])
+    app.pg.evaluate("window.dispatchEvent(new Event('focus'))")
+    app.pg.wait_for_timeout(600)
+    check("a clash with unsaved edits is flagged, not overwritten", "Mine" in app.node("t1").inner_text() and any("changed outside" in t.lower() for t in app.toast()), (app.node("t1").inner_text(), app.toast()))
+    app.key("Control+s")
+    app.pg.wait_for_timeout(500)
+    check("saving then asks what to do", "Changed somewhere else" in app.dialog().inner_text(), app.dialog().inner_text() if app.dialog().count() else "no dialog")
+    app.pg.screenshot(path=str(SHOTS / "folder-conflict.png"))
+    app.dialog().get_by_role("button", name="Load theirs, drop mine").click()
+    app.pg.wait_for_timeout(500)
+    check("'Load theirs' takes the file as it is on disk", "Theirs" in app.node("t1").inner_text() and "Mine" not in app.node("t1").inner_text(), app.node("t1").inner_text())
+    app.pick("t1")
+    app.pg.locator("#f-label").fill("Mine again")
+    app.pg.locator("#f-label").blur()
+    app.pg.evaluate(OPFS_WRITE, ["existing.raci.json", tiny("existing", "Existing process", "Theirs again")])
+    app.key("Control+s")
+    app.pg.wait_for_timeout(500)
+    app.dialog().get_by_role("button", name="Keep mine").click()
+    app.pg.wait_for_timeout(500)
+    check("'Keep mine' overwrites the file", "Mine again" in app.pg.evaluate(OPFS_READ, "existing.raci.json"))
+    app.pg.locator("#f-label").count() and app.pg.locator("#f-label").blur()
+    app.pick("t1")
+    app.pg.locator("#f-label").fill("Copy me")
+    app.pg.locator("#f-label").blur()
+    app.pg.evaluate(OPFS_WRITE, ["existing.raci.json", tiny("existing", "Existing process", "Theirs once more")])
+    app.key("Control+s")
+    app.pg.wait_for_timeout(500)
+    app.dialog().get_by_role("button", name="Save mine as a copy").click()
+    app.pg.wait_for_timeout(300)
+    check("'Save as a copy' asks for another name", "Save a copy as" in app.dialog().inner_text(), app.dialog().inner_text() if app.dialog().count() else "no dialog")
+    app.dialog().locator("input").fill("mine-copy")
+    app.dialog().get_by_role("button", name="Save", exact=True).click()
+    app.pg.wait_for_timeout(600)
+    check("so both versions exist", "Copy me" in (app.pg.evaluate(OPFS_READ, "mine-copy.raci.json") or "") and "Theirs once more" in app.pg.evaluate(OPFS_READ, "existing.raci.json"))
+
+    # recent folders
+    app.reload()
+    app.key("b") if not app.pg.locator(".explorer").count() else None
+    app.pg.wait_for_timeout(300)
+    app.pg.get_by_role("button", name="Change where processes are kept").click()
+    check("the folder is remembered under Recent folders", app.pg.get_by_role("menuitem", name="proj").count() == 1, app.pg.locator('[role="menu"]').inner_text())
+    app.pg.get_by_role("menuitem", name="proj").click()
+    app.pg.wait_for_timeout(800)
+    check("choosing it opens the folder again", "proj" in app.pg.locator(".explorer-head").inner_text() and app.pg.locator(".explorer .file").count() >= 3, app.pg.locator(".explorer .file-name").all_inner_texts())
+    check("no console errors", not app.errors, app.errors)
+
+
+folder.app_kwargs = dict(init=OPFS_INIT)
+
+
+class FakeGitHub:
+    """Just enough of the GitHub REST API for one repository, acme/ops, on the branch main (and dev)."""
+
+    def __init__(self, token="good-token"):
+        self.token, self.files, self.log, self.n, self.can_push = token, {}, [], 0, True
+
+    def sha(self):
+        self.n += 1
+        return f"sha{self.n:04d}"
+
+    def add(self, path, content):
+        self.files[path] = [content, self.sha()]
+
+    def puts(self):
+        return [b for (m, _, b) in self.log if m == "PUT"]
+
+    def _send(self, route, status, body=None):
+        route.fulfill(status=status, content_type="application/json", body=json.dumps(body) if body is not None else "",
+                      headers={"access-control-allow-origin": "*", "access-control-expose-headers": "x-ratelimit-remaining"})
+
+    def handle(self, route, request):
+        from urllib.parse import unquote, urlparse
+        if request.method == "OPTIONS":
+            return route.fulfill(status=204, headers={"access-control-allow-origin": "*", "access-control-allow-methods": "GET,PUT,DELETE,OPTIONS",
+                                                      "access-control-allow-headers": "authorization,content-type,accept,x-github-api-version"})
+        path = unquote(urlparse(request.url).path)
+        try:
+            body = json.loads(request.post_data) if request.post_data else None
+        except Exception:
+            body = None
+        self.log.append((request.method, path, body))
+        if request.headers.get("authorization") != f"Bearer {self.token}":
+            return self._send(route, 401, {"message": "Bad credentials"})
+        m = re.match(r"^/repos/([^/]+)/([^/]+)(/.*)?$", path)
+        if not m or (m[1], m[2]) != ("acme", "ops"):
+            return self._send(route, 404, {"message": "Not Found"})
+        tail = m[3] or ""
+        if tail == "":
+            return self._send(route, 200, {"default_branch": "main", "permissions": {"push": self.can_push}})
+        if tail.startswith("/branches/"):
+            return self._send(route, 200 if tail.endswith(("/main", "/dev")) else 404, {"name": tail.split("/")[-1]} if tail.endswith(("/main", "/dev")) else {"message": "Branch not found"})
+        if tail.startswith("/git/trees/"):
+            return self._send(route, 200, {"tree": [{"path": p, "type": "blob", "sha": v[1], "size": len(v[0])} for p, v in self.files.items()], "truncated": False})
+        if tail.startswith("/contents/"):
+            file = tail[len("/contents/"):]
+            cur = self.files.get(file)
+            if request.method == "GET":
+                if not cur:
+                    return self._send(route, 404, {"message": "Not Found"})
+                return self._send(route, 200, {"type": "file", "encoding": "base64", "content": base64.b64encode(cur[0].encode()).decode(), "sha": cur[1], "size": len(cur[0])})
+            if request.method == "PUT":
+                if cur and not body.get("sha"):
+                    return self._send(route, 422, {"message": "Invalid request.\n\n\"sha\" wasn't supplied."})
+                if cur and body.get("sha") != cur[1]:
+                    return self._send(route, 409, {"message": f"{file} does not match {body.get('sha')}"})
+                self.files[file] = [base64.b64decode(body["content"]).decode(), self.sha()]
+                return self._send(route, 200 if cur else 201, {"content": {"sha": self.files[file][1]}, "commit": {"message": body.get("message")}})
+            if request.method == "DELETE":
+                if not cur or body.get("sha") != cur[1]:
+                    return self._send(route, 409, {"message": "does not match"})
+                del self.files[file]
+                return self._send(route, 200, {"commit": {"message": body.get("message")}})
+        return self._send(route, 404, {"message": "Not Found"})
+
+
+@section
+def github(app):
+    """A GitHub repository (a fake API): connecting, errors, opening, commits with messages, new files, conflicts, delete, read-only, the token."""
+    fake = FakeGitHub()
+    fake.add("a-process.raci.json", tiny("a", "Process A", "Step of A"))
+    fake.add("docs/b-process.raci.json", tiny("b", "Process B", "Step of B"))
+    fake.add("README.md", "# Operations\n")
+    app.pg.route("https://api.github.com/**", fake.handle)
+    app.open()
+    app.key("b")
+    app.pg.get_by_role("button", name="Change where processes are kept").click()
+    app.pg.get_by_role("menuitem", name="A GitHub repository…").click()
+    app.pg.wait_for_timeout(250)
+    d = app.dialog()
+    check("the connect dialog opens with the cursor in the repository field", app.pg.evaluate("document.activeElement.id") == "f-gh-repo")
+    check("it explains how to get a token", d.locator("details.how summary").count() == 1 and "Contents" in d.locator("details.how").text_content())
+    app.pg.screenshot(path=str(SHOTS / "github-connect.png"))
+    go = lambda: (d.get_by_role("button", name="Connect").click(), app.pg.wait_for_timeout(600))
+    repo, tok = app.pg.locator("#f-gh-repo"), app.pg.locator("#f-gh-token")
+    repo.fill("nonsense"); tok.fill("x"); go()
+    check("a repository that is not owner/name is explained", "owner/name" in d.inner_text(), d.inner_text()[-200:])
+    repo.fill("acme/ops"); tok.fill("wrong"); go()
+    check("a wrong token is explained and the dialog stays open", "did not accept the token" in d.inner_text() and app.dialog().count() == 1, d.inner_text()[-200:])
+    repo.fill("acme/missing"); tok.fill("good-token"); go()
+    check("a repository that is not found says so", "Not found" in d.inner_text(), d.inner_text()[-200:])
+    repo.fill("acme/ops"); app.pg.locator("#f-gh-branch").fill("nope"); go()
+    check("a missing branch is named", 'branch "nope"' in d.inner_text(), d.inner_text()[-200:])
+    app.pg.locator("#f-gh-branch").fill("")
+    repo.fill("https://github.com/acme/ops.git"); go()
+    app.pg.wait_for_timeout(400)
+    check("a pasted address works, and the dialog closes", app.dialog().count() == 0 and "acme/ops" in app.pg.locator(".explorer-head").inner_text(), app.pg.locator(".explorer-head").inner_text())
+    check("the branch is shown", "main" in app.pg.locator(".explorer-detail").inner_text(), app.pg.locator(".explorer-detail").inner_text())
+    names = sorted(app.pg.locator(".explorer .file-name").all_inner_texts())
+    check("the repository's processes are listed, with the README as an import", names == ["README.md", "a-process", "b-process"], names)
+    stored = app.pg.evaluate("localStorage.getItem('raci.github')") or ""
+    check("the repository is remembered but the token is not", "acme" in stored and "good-token" not in stored, stored)
+
+    # open, edit, commit with a message
+    app.pg.locator(".explorer .file", has_text="a-process").locator(".file-main").click()
+    app.pg.wait_for_selector('.react-flow__node-step[data-id="t1"]')
+    check("saving is by commit, so the button says so", app.pg.locator("header .btn.primary").inner_text().strip() == "Commit")
+    check("a file from the repository opens", app.pg.locator(".doc-title").inner_text() == "Process A" and "Saved to GitHub" in app.pg.locator(".status").inner_text(), app.pg.locator(".status").inner_text())
+    app.pick("t1")
+    app.pg.locator("#f-label").fill("Step of A, revised")
+    app.pg.locator("#f-label").blur()
+    app.settle(1300)
+    check("an edit waits for a commit: nothing is sent by itself", fake.puts() == [] and "Unsaved changes" in app.pg.locator(".status").inner_text(), (fake.puts(), app.pg.locator(".status").inner_text()))
+    app.key("Control+s")
+    app.pg.wait_for_timeout(300)
+    check("Ctrl+S asks for a commit message, with one suggested", "Commit to acme/ops" in app.dialog().inner_text() and app.dialog().locator("input").input_value() == "Update Process A", app.dialog().locator("input").input_value() if app.dialog().count() else "no dialog")
+    app.pg.screenshot(path=str(SHOTS / "github-commit.png"))
+    app.dialog().locator("input").fill("Rename the first step")
+    app.dialog().get_by_role("button", name="Commit").click()
+    app.pg.wait_for_timeout(700)
+    put = fake.puts()[-1] if fake.puts() else {}
+    check("the commit carries the message, the branch and the old sha", put.get("message") == "Rename the first step" and put.get("branch") == "main" and put.get("sha"), put)
+    check("the committed file is the process, matching the schema", "Step of A, revised" in base64.b64decode(put.get("content", "")).decode() and valid(json.loads(base64.b64decode(put["content"]).decode())))
+    check("the status says it is committed", "Saved to GitHub" in app.pg.locator(".status").inner_text(), app.pg.locator(".status").inner_text())
+    check("the commit toast names the repository", any("Committed to acme/ops" in t for t in app.toast()), app.toast())
+
+    # a second commit must use the new sha (no false conflict)
+    app.pick("t1")
+    app.pg.locator("#f-label").fill("Step of A, revised twice")
+    app.pg.locator("#f-label").blur()
+    app.key("Control+s")
+    app.pg.wait_for_timeout(300)
+    app.dialog().get_by_role("button", name="Commit").click()
+    app.pg.wait_for_timeout(700)
+    check("committing again just works", "revised twice" in fake.files["a-process.raci.json"][0] and "Saved to GitHub" in app.pg.locator(".status").inner_text())
+
+    # skip the question
+    app.menu("More", "^Settings")
+    app.pg.get_by_label("Ask for a commit message when saving to GitHub").uncheck()
+    app.dialog().get_by_role("button", name="Done").click()
+    app.pick("t1")
+    app.pg.locator("#f-label").fill("Quiet commit")
+    app.pg.locator("#f-label").blur()
+    app.key("Control+s")
+    app.pg.wait_for_timeout(700)
+    check("with the question switched off the message is written for you", app.dialog().count() == 0 and fake.puts()[-1]["message"] == "Update Process A", fake.puts()[-1]["message"])
+    app.menu("More", "^Settings")
+    app.pg.get_by_label("Ask for a commit message when saving to GitHub").check()
+    app.dialog().get_by_role("button", name="Done").click()
+
+    # a new file is a commit without a sha
+    app.pg.get_by_role("button", name="New process", exact=True).click()
+    app.pg.keyboard.type("Brand new")
+    app.dialog().get_by_role("button", name="Create").click()
+    app.pg.wait_for_timeout(400)
+    check("a new process is not saved until committed", "Not saved yet" in app.pg.locator(".status").inner_text(), app.pg.locator(".status").inner_text())
+    app.key("Control+s")
+    app.pg.wait_for_timeout(300)
+    check("its suggested message says Add", app.dialog().locator("input").input_value() == "Add Brand new", app.dialog().locator("input").input_value() if app.dialog().count() else "no dialog")
+    app.dialog().get_by_role("button", name="Commit").click()
+    app.pg.wait_for_timeout(700)
+    check("it is added to the repository", "brand-new.raci.json" in fake.files and "sha" not in fake.puts()[-1], list(fake.files))
+
+    # someone else commits in the meantime
+    app.pg.locator(".explorer .file", has_text="b-process").locator(".file-main").click()
+    app.pg.wait_for_selector('.react-flow__node-step[data-id="t1"]')
+    app.pick("t1")
+    app.pg.locator("#f-label").fill("Mine on B")
+    app.pg.locator("#f-label").blur()
+    fake.files["docs/b-process.raci.json"] = [tiny("b", "Process B", "Theirs on B"), fake.sha()]
+    app.key("Control+s")
+    app.pg.wait_for_timeout(300)
+    app.dialog().get_by_role("button", name="Commit").click()
+    app.pg.wait_for_timeout(700)
+    check("a commit by someone else is noticed instead of overwritten", "Changed somewhere else" in app.dialog().inner_text() and "Theirs on B" in fake.files["docs/b-process.raci.json"][0], app.dialog().inner_text() if app.dialog().count() else "no dialog")
+    app.dialog().get_by_role("button", name="Save mine as a copy").click()
+    app.pg.wait_for_timeout(300)
+    app.dialog().locator("input").fill("docs/b-process-mine")
+    app.dialog().get_by_role("button", name="Save", exact=True).click()
+    app.pg.wait_for_timeout(300)
+    app.dialog().get_by_role("button", name="Commit").click()
+    app.pg.wait_for_timeout(800)
+    check("'Save as a copy' commits a second file and leaves theirs alone", "Mine on B" in fake.files.get("docs/b-process-mine.raci.json", ["", ""])[0] and "Theirs on B" in fake.files["docs/b-process.raci.json"][0], list(fake.files))
+
+    # delete and rename are commits too
+    app.pg.get_by_role("button", name="Actions for brand-new").click()
+    app.pg.get_by_role("menuitem", name="Rename…").click()
+    app.dialog().locator("input").fill("renamed-process")
+    app.dialog().get_by_role("button", name="Rename").click()
+    app.pg.wait_for_timeout(900)
+    check("renaming adds the new file and removes the old one", "renamed-process.raci.json" in fake.files and "brand-new.raci.json" not in fake.files, list(fake.files))
+    app.pg.get_by_role("button", name="Actions for renamed-process").click()
+    app.pg.get_by_role("menuitem", name="Delete…").click()
+    app.pg.wait_for_timeout(250)
+    check("deleting says it makes a commit", "makes a commit" in app.dialog().inner_text(), app.dialog().inner_text() if app.dialog().count() else "no dialog")
+    app.dialog().get_by_role("button", name="Delete", exact=True).click()
+    app.pg.wait_for_timeout(700)
+    check("and removes the file from the repository", "renamed-process.raci.json" not in fake.files)
+
+    # the token: only kept when asked
+    app.reload()
+    app.key("b") if not app.pg.locator(".explorer").count() else None
+    app.pg.get_by_role("button", name="Change where processes are kept").click()
+    app.pg.get_by_role("menuitem", name="acme/ops").click()
+    app.pg.wait_for_timeout(300)
+    check("reconnecting prefills the repository but not the token", app.pg.locator("#f-gh-repo").input_value() == "acme/ops" and app.pg.locator("#f-gh-token").input_value() == "", (app.pg.locator("#f-gh-repo").input_value(), app.pg.locator("#f-gh-token").input_value()))
+    app.pg.locator("#f-gh-token").fill("good-token")
+    app.dialog().locator("label.switch", has_text="Remember the token").locator("input").check()
+    fake.can_push = False
+    app.dialog().get_by_role("button", name="Connect").click()
+    app.pg.wait_for_timeout(800)
+    stored = app.pg.evaluate("localStorage.getItem('raci.github')") or ""
+    check("ticking Remember keeps the token on this device", "good-token" in stored)
+    check("a token that cannot write is reported", any("cannot write" in t or "read but not write" in t for t in app.toast()), app.toast())
+    app.pg.locator(".explorer .file", has_text="a-process").locator(".file-main").click()
+    app.pg.wait_for_selector('.react-flow__node-step[data-id="t1"]')
+    check("and the app is read only: no Commit button to press", app.pg.locator("header .btn.primary").is_disabled() and "Read only" in app.pg.locator(".status").inner_text(), app.pg.locator(".status").inner_text())
+    unexpected = [e for e in app.errors if "Failed to load resource" not in e]  # the fake API answers 401, 404 and 409 on purpose
+    check("no console errors", not unexpected, unexpected)
 
 
 # ---------------------------------------------------------------- run

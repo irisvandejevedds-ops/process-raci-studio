@@ -111,8 +111,12 @@ export function useStudio() {
       if (!isProcessPath(path)) {
         const made = importText(read.content, { name: basename(path) })
         load(made.file, { path: freePath(latest.current.entries, dirname(path), made.file.name ?? path), saved: null })
-        kit.toast(`Imported ${basename(path)}. Save to keep it as a process file.`, 'info')
-        if (made.warnings.length) kit.toast(`${made.warnings.length} ${made.warnings.length === 1 ? 'thing was' : 'things were'} not understood. See Import for details.`, 'info')
+        const notes = made.warnings
+        const more = notes.length > 1 ? ` (and ${notes.length - 1} more)` : ''
+        kit.toast(
+          `Imported ${basename(path)} as a new process.${from.autosave ? '' : ' Commit to keep it as a process file.'}${notes.length ? ` ${notes[0]}${more}` : ''}`,
+          'info',
+        )
         return true
       }
       const parsed = parseProcess(read.content)
