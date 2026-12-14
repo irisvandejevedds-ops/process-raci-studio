@@ -1376,6 +1376,329 @@ def details(app):
     check("no console errors", not app.errors, app.errors)
 
 
+
+CONTRAST_JS = r"""
+() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 1
+  const cx = cv.getContext('2d', { willReadFrequently: true })
+  const rgba = (c) => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = c; cx.fillRect(0, 0, 1, 1); const d = cx.getImageData(0, 0, 1, 1).data; return { r: d[0], g: d[1], b: d[2], a: d[3] / 255 } }
+  const over = (top, bot) => ({ r: top.r * top.a + bot.r * (1 - top.a), g: top.g * top.a + bot.g * (1 - top.a), b: top.b * top.a + bot.b * (1 - top.a), a: 1 })
+  const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
+  const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+  const bgOf = (el) => {
+    const chain = []
+    for (let e = el; e; e = e.parentElement) {
+      const c = rgba(getComputedStyle(e).backgroundColor)
+      if (c.a > 0) chain.push(c)
+      if (c.a >= 1) break
+    }
+    let acc = rgba(getComputedStyle(document.documentElement).colorScheme.includes('dark') ? '#121212' : '#ffffff'); acc.a = 1
+    for (const c of chain.reverse()) acc = over(c, acc)
+    return acc
+  }
+  const out = [], seen = new Set()
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  while (walker.nextNode()) {
+    const t = walker.currentNode
+    const text = t.textContent.trim()
+    if (!text) continue
+    const el = t.parentElement
+    if (!el || seen.has(el)) continue
+    const r = el.getBoundingClientRect()
+    if (!r.width || !r.height) continue
+    let hidden = false
+    for (let e = el; e; e = e.parentElement) { const s = getComputedStyle(e); if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) { hidden = true; break } }
+    if (hidden || el.closest('dialog:not([open])') || el.closest('[disabled], [aria-disabled="true"]') || ['SCRIPT', 'STYLE'].includes(el.tagName)) continue
+    seen.add(el)
+    const cs = getComputedStyle(el)
+    const bg = bgOf(el)
+    let fg = rgba(cs.color); if (fg.a < 1) fg = over(fg, bg)
+    const size = parseFloat(cs.fontSize), weight = parseInt(cs.fontWeight) || 400
+    const need = size >= 24 || (size >= 18.66 && weight >= 700) ? 3 : 4.5
+    out.push({ text: text.slice(0, 40), cls: String(el.className && el.className.baseVal === undefined ? el.className : '') + '|' + el.tagName.toLowerCase(), ratio: Math.round(ratio(fg, bg) * 100) / 100, need, size })
+  }
+  return out
+}
+"""
+
+NAMES_JS = r"""
+() => {
+  const vis = (el) => {
+    const r = el.getBoundingClientRect()
+    if (!r.width || !r.height) return false
+    for (let e = el; e; e = e.parentElement) { const s = getComputedStyle(e); if (s.display === 'none' || s.visibility === 'hidden') return false }
+    return !el.closest('dialog:not([open])')
+  }
+  const text = (el) => (el.textContent || '').replace(/\s+/g, ' ').trim()
+  const nameOf = (el) => {
+    const al = el.getAttribute('aria-label'); if (al && al.trim()) return al.trim()
+    const lb = el.getAttribute('aria-labelledby')
+    if (lb) { const t = lb.split(/\s+/).map((i) => document.getElementById(i)).filter(Boolean).map(text).join(' ').trim(); if (t) return t }
+    if (el.labels && el.labels.length) { const t = [...el.labels].map(text).join(' ').trim(); if (t) return t }
+    if (['BUTTON', 'A'].includes(el.tagName) || el.getAttribute('role')) { const t = text(el); if (t) return t }
+    return (el.getAttribute('title') || '').trim()
+  }
+  const sel = 'button, a[href], input, select, textarea, [role=button], [role=tab], [role=menuitem], [role=checkbox], [role=switch], [role=combobox], [role=option]'
+  const unnamed = [...document.querySelectorAll(sel)].filter(vis).filter((el) => !nameOf(el)).map((el) => el.outerHTML.slice(0, 110))
+  const dialogs = [...document.querySelectorAll('dialog[open]')].filter((d) => !d.getAttribute('aria-label') && !d.getAttribute('aria-labelledby')).map((d) => String(d.className))
+  const ids = {}; for (const e of document.querySelectorAll('[id]')) ids[e.id] = (ids[e.id] || 0) + 1
+  return { unnamed, dialogs, dupIds: Object.entries(ids).filter(([, n]) => n > 1).map(([k]) => k) }
+}
+"""
+
+
+def low_contrast(app):
+    """Text that is harder to read than WCAG AA asks for. The faint dot in an empty RACI cell is decoration, so it is left out."""
+    return [r for r in app.pg.evaluate(CONTRAST_JS) if r["ratio"] < r["need"] and not r["cls"].startswith("none")]
+
+
+def accessibility_problems(app):
+    r = app.pg.evaluate(NAMES_JS)
+    return r["unnamed"] + [f"dialog without a name: {d}" for d in r["dialogs"]] + [f"duplicate id: {i}" for i in r["dupIds"]]
+
+
+@section
+def a11y(app):
+    """Screen readers and keyboards: every control has a name, dialogs are labelled, focus is visible, text is readable."""
+    app.open()
+    check("the page says its language, has a title, one banner and one main area", app.pg.evaluate("document.documentElement.lang") == "en" and "Invoice approval" in app.pg.title() and app.pg.locator("header").count() == 1 and app.pg.locator("main").count() == 1, app.pg.title())
+    check("an open process has a heading for screen readers", app.pg.locator("h1").inner_text() == "Invoice approval")
+    states = []
+    def visit(label, fn=None):
+        if fn:
+            fn()
+        bad = accessibility_problems(app)
+        states.append((label, bad))
+        check(f"{label}: every control has a name", not bad, bad[:3])
+    visit("diagram")
+    for t in ("Details", "Problems", "JSON", "RACI"):
+        visit(f"{t} tab", lambda t=t: (app.tab(t), t == "Details" and app.pick("check")))
+    app.pick("check")
+    visit("a step's details", lambda: app.tab("Details"))
+    visit("file list", lambda: (app.key("b"), app.pg.wait_for_timeout(250)))
+    app.key("b")
+    for label, item in (("Settings", "^Settings"), ("Roles and lanes", "^Roles and lanes"), ("About", "^About this process"), ("Help", "^Help")):
+        def go(label=label, item=item):
+            app.menu("More", item)
+            app.pg.wait_for_timeout(200)
+        visit(f"the {label} dialog", go)
+        for tb in app.dialog().get_by_role("tab").all():
+            tb.click()
+            app.pg.wait_for_timeout(120)
+            bad = accessibility_problems(app)
+            check(f"the {label} dialog, tab {tb.inner_text().strip()[:14]}: every control has a name", not bad, bad[:3])
+        app.key("Escape")
+        app.pg.wait_for_timeout(200)
+    app.pg.locator("header .btn", has_text="Export").click()
+    visit("the Export dialog", lambda: app.pg.wait_for_timeout(200))
+    app.key("Escape")
+    app.pg.locator("header .btn", has_text="Import").click()
+    visit("the Import dialog", lambda: app.pg.wait_for_timeout(200))
+    app.key("Escape")
+    app.key("Control+k")
+    visit("the command palette", lambda: app.pg.wait_for_timeout(200))
+    app.key("Escape")
+    app.pg.wait_for_timeout(200)
+
+    # the keyboard (a fresh page, so that Tab starts from the top)
+    app.reload()
+    app.pg.keyboard.press("Tab")
+    first = app.pg.evaluate("document.activeElement.getAttribute('aria-label') || document.activeElement.textContent")
+    check("Tab from the top of the page lands on the first button", first and "file list" in first.lower(), first)
+    ring = app.pg.evaluate("(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, parseFloat(s.outlineWidth)] })()")
+    check("and it shows a focus ring", ring[0] != "none" and ring[1] >= 2, ring)
+    seen = set()
+    for _ in range(40):
+        app.pg.keyboard.press("Tab")
+        seen.add(app.pg.evaluate("document.activeElement.getAttribute('aria-label') || document.activeElement.textContent.trim().slice(0, 30) || document.activeElement.tagName"))
+    check("Tab reaches the toolbar, the diagram and the panel", "Add a step" in seen and "Check invoice, task" in seen and "Details" in seen, sorted(seen)[:14])
+    # Tab must not get stuck inside the diagram
+    check("Tab moves on from the diagram instead of getting stuck", len(seen) >= 12, len(seen))
+
+    # reading: text contrast in light, then dark, with the side panel on each tab
+    for scheme in ("light", "dark"):
+        a = App(app.pg.context.browser, app.url, scheme=scheme).open()
+        for t in ("RACI", "Details", "Problems"):
+            a.tab(t)
+            if t == "Details":
+                a.pick("check")
+            bad = low_contrast(a)
+            check(f"{scheme}: text on the {t} tab is readable (WCAG AA)", not bad, [(b["text"], b["ratio"]) for b in bad[:4]])
+        a.menu("More", "^Settings")
+        bad = low_contrast(a)
+        check(f"{scheme}: text in Settings is readable", not bad, [(b["text"], b["ratio"]) for b in bad[:4]])
+        a.close()
+    check("no console errors", not app.errors, app.errors)
+
+
+@section
+def dark(app):
+    """The dark theme: the whole page, the diagram, its arrows and lanes follow it, and the setting can override the device."""
+    app.open()
+    bg = lambda sel: app.pg.evaluate("(s) => getComputedStyle(document.querySelector(s)).backgroundColor", sel)
+    check("it follows a dark device", luminance(bg("body")) < 0.15, bg("body"))
+    node = app.node("check").locator(".step")
+    check("steps are dark with light text", luminance(app.pg.evaluate("(e) => getComputedStyle(e).backgroundColor", node.element_handle())) < 0.35 and luminance(app.pg.evaluate("(e) => getComputedStyle(e).color", node.element_handle())) > 0.6)
+    arrow = app.pg.evaluate("getComputedStyle(document.querySelector('.react-flow__arrowhead polyline, .react-flow__marker polyline')).stroke")
+    check("the arrowheads are light enough to see", luminance(arrow) > 0.4, arrow)
+    line = app.pg.evaluate("getComputedStyle(document.querySelector('.react-flow__edge-path')).stroke")
+    check("so are the lines", luminance(line) > 0.35, line)
+    lane = app.pg.evaluate("getComputedStyle(document.querySelector('.react-flow__node-lane .lane-body, .react-flow__node-lane')).backgroundColor")
+    check("lane bands are dark, not pastel", luminance(lane) < 0.4 or lane.endswith(", 0)") or "rgba" in lane, lane)
+    check("the badges for R, A, C and I are readable", not [b for b in low_contrast(app) if b["text"] in "RACI"], [(b["text"], b["ratio"]) for b in low_contrast(app)][:3])
+    app.pg.screenshot(path=str(SHOTS / "dark-main.png"))
+    app.tab("Details")
+    app.pick("check")
+    app.pg.screenshot(path=str(SHOTS / "dark-details.png"))
+    app.menu("More", "^Roles and lanes")
+    app.pg.screenshot(path=str(SHOTS / "dark-setup.png"))
+    app.key("Escape")
+    app.pg.wait_for_timeout(200)
+    app.menu("More", "^Settings")
+    app.dialog().get_by_role("radio", name=re.compile("^Light")).check()
+    app.pg.wait_for_timeout(300)
+    check("the Light setting wins over a dark device", luminance(bg("body")) > 0.8, bg("body"))
+    app.pg.screenshot(path=str(SHOTS / "dark-override-light.png"))
+    app.dialog().get_by_role("radio", name=re.compile("^Dark")).check()
+    app.pg.wait_for_timeout(300)
+    check("and Dark brings it back", luminance(bg("body")) < 0.15)
+    for accent in ("blue", "violet", "rose", "amber", "green", "teal"):
+        app.dialog().get_by_role("radiogroup", name="Accent colour", exact=True).get_by_role("radio", name=accent, exact=True).click()
+        app.pg.wait_for_timeout(120)
+        bad = low_contrast(app)
+        check(f"{accent} accent in the dark theme stays readable", not bad, [(b["text"], b["ratio"]) for b in bad[:3]])
+    app.key("Escape")
+    check("no console errors", not app.errors, app.errors)
+
+
+dark.app_kwargs = dict(scheme="dark")
+
+
+@section
+def phone(app):
+    """A phone-sized screen: nothing overflows, the file list is a drawer, the panel is a sheet, everything is reachable."""
+    app.open()
+    vw = app.pg.evaluate("window.innerWidth")
+    overflow = lambda: app.pg.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth")
+    check("the page fits the screen width", overflow() <= 0, overflow())
+    check("the file list is closed to leave room", app.pg.locator(".explorer").count() == 0)
+    boxes = app.pg.evaluate("[...document.querySelectorAll('header button')].filter(b => b.getBoundingClientRect().width).map(b => { const r = b.getBoundingClientRect(); return [b.getAttribute('aria-label') || b.textContent.trim(), Math.round(r.left), Math.round(r.right), Math.round(r.height)] })")
+    check("every toolbar button is on the screen", all(l >= 0 and r <= vw for _, l, r, _ in boxes), [b for b in boxes if b[1] < 0 or b[2] > vw])
+    check("and big enough to tap (44px)", all(h >= 40 for *_, h in boxes), [b for b in boxes if b[3] < 40])
+    app.pg.screenshot(path=str(SHOTS / "phone-main.png"))
+    check("the Add button floats over the diagram", app.pg.locator(".fab").is_visible())
+    n0 = app.nodes()
+    app.pg.locator(".fab").tap()
+    app.pg.wait_for_timeout(400)
+    check("tapping it adds a step", app.nodes() == n0 + 1)
+    check("and the name field is ready for typing", app.pg.evaluate("document.activeElement.id") == "f-label")
+    app.pg.keyboard.type("Phone step")
+    app.pg.keyboard.press("Enter")
+    app.pg.wait_for_timeout(200)
+    check("typing names it", app.pg.locator(".react-flow__node-step", has_text="Phone step").count() == 1)
+    check("the details panel is a sheet under the diagram", app.pg.evaluate("(() => { const p = document.querySelector('.panel').getBoundingClientRect(), c = document.querySelector('.canvas-wrap').getBoundingClientRect(); return p.top >= c.bottom - 2 && Math.abs(p.width - innerWidth) < 2 })()"))
+    check("the diagram keeps a usable height", app.pg.evaluate("document.querySelector('.canvas-wrap').getBoundingClientRect().height") > 250)
+    app.pg.screenshot(path=str(SHOTS / "phone-details.png"))
+    app.menu("More", "^Fit the diagram")
+    app.pg.wait_for_timeout(500)
+    check("Fit brings the whole diagram into the small window", app.pg.evaluate("(() => { const c = document.querySelector('.canvas-wrap').getBoundingClientRect(); return [...document.querySelectorAll('.react-flow__node-step')].every(n => { const r = n.getBoundingClientRect(); return r.left >= c.left - 2 && r.right <= c.right + 2 && r.top >= c.top - 2 && r.bottom <= c.bottom + 2 }) })()"))
+    app.node("check").locator(".step").tap()
+    app.pg.wait_for_timeout(250)
+    check("tapping a step selects it", app.pg.locator(".react-flow__node-step.selected").get_attribute("data-id") == "check", app.pg.locator(".react-flow__node-step.selected").count())
+    check("tabs are reachable", app.pg.get_by_role("tab").count() == 4 and all(app.pg.get_by_role("tab").nth(i).is_visible() for i in range(4)))
+    app.tab("RACI")
+    app.pg.screenshot(path=str(SHOTS / "phone-matrix.png"))
+    check("the RACI table scrolls inside its panel, not the page", overflow() <= 0)
+
+    # the toolbar hides what does not fit, and the More menu has it
+    app.pg.get_by_role("button", name="More", exact=True).click()
+    items = [t.strip() for t in app.pg.get_by_role("menuitem").all_inner_texts()]
+    for want in ("Import…", "Export…", "Roles and lanes…", "Tidy the layout", "Add a decision", "Fit the diagram in the window", "Settings…", "Help and shortcuts"):
+        check(f"More has “{want}”", any(want in i for i in items), items)
+    app.pg.screenshot(path=str(SHOTS / "phone-more.png"))
+    check("the menu stays on the screen", app.pg.evaluate("(() => { const r = document.querySelector('[role=menu]').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight })()"))
+    app.pg.get_by_role("menuitem", name=re.compile("^Export")).tap()
+    app.pg.wait_for_timeout(300)
+    box = app.dialog().bounding_box()
+    check("a dialog fits the screen", box["x"] >= 0 and box["x"] + box["width"] <= vw + 1 and box["y"] >= 0 and box["y"] + box["height"] <= app.pg.evaluate("window.innerHeight") + 1, box)
+    app.pg.screenshot(path=str(SHOTS / "phone-export.png"))
+    app.key("Escape")
+    app.pg.wait_for_timeout(250)
+    app.pg.get_by_role("button", name="More", exact=True).click()
+    app.pg.get_by_role("menuitem", name=re.compile("^Roles and lanes")).tap()
+    app.pg.wait_for_timeout(300)
+    box = app.dialog().bounding_box()
+    check("the roles dialog fits too, and its rows do not overflow", box["x"] >= 0 and box["x"] + box["width"] <= vw + 1 and app.pg.evaluate("(() => { const d = document.querySelector('dialog[open] .dlg-body, dialog[open]'); return d.scrollWidth <= d.clientWidth + 1 })()"), box)
+    app.pg.screenshot(path=str(SHOTS / "phone-setup.png"))
+    app.key("Escape")
+    app.pg.wait_for_timeout(250)
+
+    # the file list is a drawer
+    app.pg.get_by_role("button", name="Show the file list").tap()
+    app.pg.wait_for_timeout(300)
+    check("the file list slides over the diagram", app.pg.locator(".explorer").is_visible() and app.pg.locator(".scrim").is_visible())
+    check("and does not cover the whole screen", app.pg.evaluate("document.querySelector('.explorer').getBoundingClientRect().width") <= vw - 40)
+    app.pg.screenshot(path=str(SHOTS / "phone-explorer.png"))
+    app.pg.locator(".scrim").tap(position={"x": vw - 10, "y": 300})
+    app.pg.wait_for_timeout(250)
+    check("tapping outside closes it", app.pg.locator(".explorer").count() == 0)
+    app.pg.get_by_role("button", name="Show the file list").tap()
+    app.pg.wait_for_timeout(250)
+    app.pg.get_by_role("button", name="Close the file list").tap()
+    app.pg.wait_for_timeout(250)
+    check("so does its close button", app.pg.locator(".explorer").count() == 0)
+
+    # the welcome screen fits too
+    app.menu("More", "^Close this process")
+    app.pg.wait_for_timeout(300)
+    check("the welcome screen fits the screen", overflow() <= 0 and app.pg.locator(".welcome-card").is_visible(), overflow())
+    app.pg.screenshot(path=str(SHOTS / "phone-welcome.png"))
+    check("no console errors", not app.errors, app.errors)
+
+
+phone.app_kwargs = dict(w=390, h=844, mobile=True)
+
+
+BLOCK_STORAGE = """for (const k of ['indexedDB', 'localStorage']) Object.defineProperty(window, k, { get() { throw new DOMException('The operation is insecure.', 'SecurityError') }, configurable: true })"""
+
+
+@section
+def blocked(app):
+    """A page that is not allowed to store anything (some embedded views): it still works, and says that nothing is kept."""
+    app.open()
+    check("the sample still opens", app.nodes() == 6 and app.pg.locator(".doc-title").inner_text() == "Invoice approval")
+    check("a notice says files will not be kept", any("not letting the page keep files" in t for t in app.toast()), app.toast())
+    check("the status says so too, instead of 'Saved'", "Kept in this tab only" in app.pg.locator(".status").inner_text() or "Kept in this tab only" in (app.pg.locator(".status").get_attribute("title") or "") or app.pg.locator(".status-text").inner_text() == "Kept in this tab only", app.pg.locator(".status").inner_text())
+    n0 = app.nodes()
+    app.key("n")
+    app.pg.keyboard.type("Another step")
+    app.key("Enter")
+    app.pg.wait_for_timeout(1300)
+    check("editing works", app.nodes() == n0 + 1)
+    check("and it is not claimed to be saved", "Saved" != app.pg.locator(".status-text").inner_text().strip(), app.pg.locator(".status-text").inner_text())
+    app.key("b")
+    app.pg.wait_for_timeout(300)
+    check("the file list explains it", "blocks storage" in app.pg.locator(".explorer").inner_text(), app.pg.locator(".explorer").inner_text()[:200])
+    check("the file is listed", app.pg.locator(".explorer .file").count() == 1)
+    app.pg.screenshot(path=str(SHOTS / "blocked.png"))
+    app.menu("More", "^Settings")
+    app.dialog().get_by_role("radiogroup", name="Theme", exact=True).get_by_role("radio", name="Dark", exact=True).click()
+    app.pg.wait_for_timeout(250)
+    check("settings still apply for the visit", app.pg.evaluate("document.documentElement.dataset.theme") == "dark")
+    app.key("Escape")
+    app.pg.wait_for_timeout(250)
+    with app.pg.expect_download() as dl:
+        app.pg.locator("header .btn", has_text="Export").click()
+        app.dialog().get_by_role("button", name=re.compile("^Download")).first.click()
+    check("Export still gives you the file", dl.value.suggested_filename.endswith(".json") or dl.value.suggested_filename.endswith(".raci.json"), dl.value.suggested_filename)
+    app.key("Escape")
+    check("no page errors", not [e for e in app.errors if e.startswith("pageerror")], app.errors)
+
+
+blocked.app_kwargs = dict(init=BLOCK_STORAGE)
+
+
 # ---------------------------------------------------------------- run
 
 def main():

@@ -290,7 +290,18 @@ function Shell() {
 
   // ---- pieces ----
 
+  // On a phone the header only has room for the essentials, so the rest lives here.
+  const phoneItems: MenuItem[] = wide
+    ? []
+    : [
+        { label: 'Import…', icon: 'upload', onSelect: () => setDialog({ kind: 'import' }) },
+        { label: 'Export…', icon: 'download', disabled: !open, onSelect: () => setDialog({ kind: 'export' }) },
+        { label: 'Add a decision', icon: 'plus', disabled: !open, onSelect: () => addAfter(undefined, 'decision') },
+        { label: 'Fit the diagram in the window', icon: 'fit', disabled: !open, onSelect: () => canvas.current?.fit() },
+        'sep',
+      ]
   const moreItems: MenuItem[] = [
+    ...phoneItems,
     { label: 'Save as…', icon: 'save', hint: 'Ctrl+Shift+S', disabled: !open, onSelect: () => void s.saveAs() },
     { label: 'Discard changes since the last save', icon: 'undo', disabled: !open || s.isNew || !s.dirty, onSelect: () => void s.revert() },
     { label: 'About this process…', icon: 'file', disabled: !open, onSelect: () => setDialog({ kind: 'info' }) },
@@ -386,6 +397,7 @@ function Shell() {
         <div className="doc">
           {open ? (
             <>
+              <h1 className="sr-only">{file.name || file.id}</h1>
               <button className="doc-title" title="About this process" onClick={() => setDialog({ kind: 'info' })}>{file.name || file.id}</button>
               <button
                 className={`status ${s.status}${s.readOnly ? ' failed' : ''}`}

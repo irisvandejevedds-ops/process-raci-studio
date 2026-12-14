@@ -74,6 +74,7 @@ export function Palette(props: { commands: Command[]; steps: StepHit[]; onStep(i
         aria-controls="palette-list"
         aria-activedescendant={results[at] ? `pal-${at}` : undefined}
         data-autofocus
+        aria-label="Find a step or run a command"
         placeholder="Type a step name or a command…"
         value={q}
         onChange={(e) => setQ(e.target.value)}

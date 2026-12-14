@@ -306,6 +306,7 @@ export function useStudio() {
       if (token !== wsToken.current) return
       setEntries(list)
       latest.current.entries = list
+      if (!next.persistent) kit.toast('This browser is not letting the page keep files, so they will be lost when you close the tab. Use Export to keep what you make.', 'error')
       if (opts.openLast) {
         const last = latest.current.settings.lastPath
         const pick = list.find((e) => e.path === last) ?? list.find((e) => isProcessPath(e.path))
@@ -316,7 +317,7 @@ export function useStudio() {
     } finally {
       if (token === wsToken.current) setLoading(false)
     }
-  }, [loadFrom])
+  }, [loadFrom, kit])
 
   // first start
   useEffect(() => {
@@ -579,6 +580,6 @@ export function statusText(s: Studio, autosave = true): string {
     case 'saving': return 'Saving…'
     case 'failed': return 'Not saved'
     case 'unsaved': return s.adapter?.autosave && autosave && s.path ? 'Saving soon…' : s.isNew ? 'Not saved yet' : 'Unsaved changes'
-    default: return s.adapter?.autosave ? 'Saved' : 'Saved to GitHub'
+    default: return s.adapter && !s.adapter.persistent ? 'Kept in this tab only' : s.adapter?.autosave ? 'Saved' : 'Saved to GitHub'
   }
 }
