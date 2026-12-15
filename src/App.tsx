@@ -24,7 +24,10 @@ import { SetupDialog } from './ui/Setup'
 import { PeopleDialog } from './ui/People'
 import { Records } from './ui/Records'
 import { ViewAs } from './ui/ViewAs'
-import { processRoleIds, viewerName, type Viewer } from './views'
+import { MoveToGroupDialog } from './ui/Groups'
+import { OverviewDialog } from './ui/Overview'
+import { assignProcess, groupPath } from './workspace'
+import { processRoleIds, roleKey, viewerName, type Viewer } from './views'
 import { ExportDialog, GitHubDialog, ImportDialog } from './ui/Transfer'
 import type { SavedConnection } from './storage/github'
 import { supportsLocalFolders, recentFolders, type RecentFolder } from './storage/local'
@@ -32,12 +35,14 @@ import { savedConnections } from './storage/github'
 
 type Tab = 'matrix' | 'records' | 'details' | 'problems' | 'json'
 type Dlg =
-  | { kind: 'new'; folder?: string }
+  | { kind: 'new'; folder?: string; group?: string }
+  | { kind: 'move'; path: string }
   | { kind: 'import'; file?: File; text?: string }
   | { kind: 'export' }
   | { kind: 'github'; prefill?: SavedConnection }
   | { kind: 'setup'; tab?: 'roles' | 'lanes' }
   | { kind: 'people'; tab?: 'people' | 'roles' }
+  | { kind: 'overview'; tab?: 'who' | 'records' | 'processes'; initial?: Viewer }
   | { kind: 'settings'; section?: 'checks' }
   | { kind: 'info' }
   | { kind: 'help' }
@@ -77,6 +82,8 @@ function Shell() {
   // one-shot request to put the cursor in the name field of a step or link ("step:id" / "link:id")
   const [focusReq, setFocusReq] = useState<string | null>(null)
   const [dialog, setDialog] = useState<Dlg | null>(null)
+  // a step to select once the process it is in has opened
+  const [pendingStep, setPendingStep] = useState<{ path: string; step: string }>()
   // the right-click menu, where it was opened and what it holds
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; label: string; items: MenuItem[] } | null>(null)
   // a file being dragged over the window, so it can say where it will go
@@ -129,6 +136,16 @@ function Shell() {
     if (alive.length !== group.length) setGroup(alive.length >= 2 ? alive : [])
     else if (!(selection?.kind === 'step' && group.includes(selection.id))) setGroup([])
   }, [file, selection, group])
+
+  // opened from the all-processes view: select the step that was asked for, once its process is showing
+  useEffect(() => {
+    if (!pendingStep || s.path !== pendingStep.path) return
+    if (!file.nodes.some((n) => n.id === pendingStep.step)) return setPendingStep(undefined)
+    setSelection({ kind: 'step', id: pendingStep.step })
+    setTab('details')
+    setPendingStep(undefined)
+    setTimeout(() => canvas.current?.reveal(pendingStep.step), 200)
+  }, [pendingStep, s.path, file])
 
   const showPanel = useCallback((next: Tab) => {
     setTab(next)
@@ -426,6 +443,8 @@ function Shell() {
     { id: 'fit', label: 'Fit the diagram in the window', hint: 'F', icon: 'fit', disabled: !open, words: 'zoom', run: () => canvas.current?.fit() },
     { id: 'roles', label: 'Roles…', icon: 'users', disabled: !open, words: 'people columns', run: () => setDialog({ kind: 'setup', tab: 'roles' }) },
     { id: 'people', label: 'People and shared roles…', icon: 'person', words: 'team contact email phone icon workspace who fills role', run: () => setDialog({ kind: 'people' }) },
+    { id: 'overview', label: 'All processes: roles, records and links…', icon: 'matrix', words: 'overview everything global role person who does what records register hand-offs cross process', run: () => openOverview() },
+    { id: 'tab-records', label: 'Show the records', icon: 'file', disabled: !open, words: 'documents register where kept', run: () => showPanel('records') },
     { id: 'lanes', label: 'Lanes…', icon: 'rows', disabled: !open, words: 'swimlanes departments', run: () => setDialog({ kind: 'setup', tab: 'lanes' }) },
     { id: 'info', label: 'About this process…', icon: 'file', disabled: !open, words: 'name description rename', run: () => setDialog({ kind: 'info' }) },
     { id: 'tab-matrix', label: 'Show the RACI table', icon: 'matrix', disabled: !open, run: () => showPanel('matrix') },
@@ -597,6 +616,7 @@ function Shell() {
     ...phoneItems,
     { label: 'Save as…', icon: 'save', hint: 'Ctrl+Shift+S', disabled: !open, onSelect: () => void s.saveAs() },
     { label: 'Discard changes since the last save', icon: 'undo', disabled: !open || s.isNew || !s.dirty, onSelect: () => void s.revert() },
+    { label: 'All processes…', icon: 'matrix', onSelect: () => openOverview() },
     { label: 'About this process…', icon: 'file', disabled: !open, onSelect: () => setDialog({ kind: 'info' }) },
     { label: 'Close this process', icon: 'close', disabled: !open, onSelect: () => void s.closeDoc() },
     'sep',
@@ -613,6 +633,23 @@ function Shell() {
     { label: 'Document', icon: 'plus', onSelect: () => addAfter(undefined, 'document') },
     { label: 'Process', icon: 'plus', onSelect: () => addAfter(undefined, 'process') },
   ]
+
+  /** The all-processes view, starting from whoever is in view here. */
+  function openOverview(tab?: 'who' | 'records' | 'processes') {
+    let initial: Viewer | undefined
+    if (viewer?.kind === 'person') initial = viewer
+    else if (viewer?.kind === 'role') {
+      const role = file.roles.find((r) => r.id === viewer.id)
+      if (role) initial = { kind: 'role', id: roleKey(s.workspace, role) }
+    }
+    setDialog({ kind: 'overview', tab, initial })
+  }
+  /** Opens a process from the all-processes view, and the step in it when one is named. */
+  async function openAndSelect(path: string, stepId?: string) {
+    setDialog(null)
+    if (s.path !== path) await s.openPath(path)
+    if (stepId) setPendingStep({ path, step: stepId })
+  }
 
   const problemCount = issues.length
   const status = statusText(s, settings.autosave)
@@ -770,7 +807,11 @@ function Shell() {
             s={s}
             showImportable={settings.showImportable}
             rules={settings.rules}
-            onNew={(folder) => setDialog({ kind: 'new', folder })}
+            onNew={(folder, group) => setDialog({ kind: 'new', folder, group })}
+            view={settings.explorerView}
+            onView={(explorerView) => set({ explorerView })}
+            onOverview={() => openOverview()}
+            onMoveToGroup={(path) => setDialog({ kind: 'move', path })}
             onImport={() => setDialog({ kind: 'import' })}
             onGitHub={(prefill) => setDialog({ kind: 'github', prefill })}
             onClose={wide ? undefined : () => setOverlay(false)}
@@ -850,7 +891,18 @@ function Shell() {
           </div>
         </div>
       )}
-      {dialog?.kind === 'new' && <NewDialog folder={dialog.folder} onCreate={(t, name, folder) => void s.newProcess(t, name, folder)} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'new' && (
+        <NewDialog
+          folder={dialog.folder}
+          group={dialog.group ? groupPath(s.workspace, dialog.group).join(' / ') : undefined}
+          onCreate={(t, name, folder) => {
+            const group = dialog.group
+            void s.newProcess(t, name, folder).then((id) => id && group && s.editWorkspace((w) => assignProcess(w, id, group)))
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'move' && <MoveToGroupDialog s={s} path={dialog.path} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'import' && (
         <ImportDialog
           open={open ? file : undefined}
@@ -881,6 +933,7 @@ function Shell() {
           onClose={() => setDialog(null)}
         />
       )}
+      {dialog?.kind === 'overview' && <OverviewDialog s={s} tab={dialog.tab} initial={dialog.initial} onOpen={openAndSelect} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'settings' && <SettingsDialog settings={settings} section={dialog.section} onChange={set} onReset={reset} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'info' && (
         <InfoDialog

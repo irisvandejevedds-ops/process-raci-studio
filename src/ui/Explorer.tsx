@@ -1,5 +1,5 @@
 // The file list on the left: where processes are kept, and a way to open, create and manage them.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { parseProcess } from '../model'
 import type { Studio } from '../studio'
 import { recentFolders, supportsLocalFolders, forgetFolder, type RecentFolder } from '../storage/local'
@@ -7,7 +7,10 @@ import { savedConnections, forgetConnection, type SavedConnection } from '../sto
 import { basename, isProcessPath, type FileEntry } from '../storage/types'
 import { validate, type RuleConfig } from '../validate'
 import { Icon } from './icons'
-import { Menu, useKit, type MenuItem } from './kit'
+import { addGroup, deleteGroup, descendants, groupTree, moveGroup, updateGroup, type GroupNode } from '../workspace'
+import { Seg } from './Dialogs'
+import { flatGroups } from './Groups'
+import { Menu, plural, useKit, type MenuItem } from './kit'
 
 interface Tree { name: string; path: string; folders: Map<string, Tree>; files: FileEntry[] }
 
@@ -32,8 +35,13 @@ export function Explorer(props: {
   s: Studio
   showImportable: boolean
   rules: RuleConfig
-  onNew(folder?: string): void
+  onNew(folder?: string, group?: string): void
   onImport(): void
+  /** How the list is arranged, and a change of that */
+  view: 'folders' | 'groups'
+  onView(v: 'folders' | 'groups'): void
+  onOverview(): void
+  onMoveToGroup(path: string): void
   onGitHub(prefill?: SavedConnection): void
   onClose?: () => void
 }) {
@@ -41,6 +49,7 @@ export function Explorer(props: {
   const kit = useKit()
   const [filter, setFilter] = useState('')
   const [closed, setClosed] = useState<Set<string>>(new Set())
+  const [closedGroups, setClosedGroups] = useState<Set<string>>(new Set())
   const [recent, setRecent] = useState<RecentFolder[]>([])
   const [repos, setRepos] = useState<SavedConnection[]>(() => savedConnections())
   const [checks, setChecks] = useState<Map<string, number | 'error'>>(new Map())
@@ -51,6 +60,11 @@ export function Explorer(props: {
     setRepos(savedConnections())
   }, [])
   useEffect(reload, [reload, s.adapter])
+  // the groups name processes by id, so the files have to be read to know which is which
+  const { ensureCatalog } = s
+  useEffect(() => {
+    if (props.view === 'groups') void ensureCatalog()
+  }, [props.view, s.entries, ensureCatalog])
 
   const list = useMemo(() => {
     const needle = filter.trim().toLowerCase()
@@ -90,7 +104,7 @@ export function Explorer(props: {
   const fileMenu = (e: FileEntry): MenuItem[] => [
     { label: isProcessPath(e.path) ? 'Open' : 'Import as a new process', icon: 'file', onSelect: () => (void s.openPath(e.path), props.onClose?.()) },
     { label: 'Rename…', icon: 'edit', onSelect: () => void s.renamePath(e.path) },
-    ...(isProcessPath(e.path) ? ([{ label: 'Duplicate', icon: 'copy', onSelect: () => void s.duplicatePath(e.path) }] as MenuItem[]) : []),
+    ...(isProcessPath(e.path) ? ([{ label: 'Duplicate', icon: 'copy', onSelect: () => void s.duplicatePath(e.path) }, { label: 'Move to a group…', icon: 'rows', onSelect: () => props.onMoveToGroup(e.path) }] as MenuItem[]) : []),
     'sep',
     { label: 'Delete…', icon: 'trash', danger: true, onSelect: () => void s.removePath(e.path) },
   ]
@@ -133,6 +147,82 @@ export function Explorer(props: {
     ...t.files.map((e) => renderFile(e, depth)),
   ]
 
+  // ---- the groups view ----
+
+  const ws = s.workspace
+  const idByPath = useMemo(() => new Map(s.catalog.entries.filter((e) => e.file).map((e) => [e.path, e.file!.id])), [s.catalog])
+  const tops = useMemo(() => groupTree(ws), [ws])
+
+  const askName = (title: string, value = '') => kit.prompt({ title, label: 'Group name', value, ok: 'Save', select: true, validate: (v) => (v.trim() ? undefined : 'Enter a name') })
+
+  const groupMenu = (n: GroupNode): MenuItem[] => {
+    const g = n.group
+    const blocked = new Set([g.id, ...descendants(ws, g.id)])
+    return [
+      { label: 'New process in this group…', icon: 'plus', onSelect: () => props.onNew(undefined, g.id) },
+      { label: 'New group inside…', icon: 'plus', onSelect: async () => { const name = await askName('New group inside ' + g.name); if (name) s.editWorkspace((w) => addGroup(w, name, g.id).ws) } },
+      { label: 'Rename…', icon: 'edit', onSelect: async () => { const name = await askName('Rename the group', g.name); if (name) s.editWorkspace((w) => updateGroup(w, g.id, { name })) } },
+      'sep',
+      { header: 'Move the group into' },
+      { label: 'Top level', icon: 'rows', checked: !g.parent, disabled: !g.parent, onSelect: () => s.editWorkspace((w) => moveGroup(w, g.id, undefined)) },
+      ...flatGroups(tops).filter((x) => !blocked.has(x.id)).map((x): MenuItem => ({ label: `${'· '.repeat(x.depth)}${x.name}`, icon: 'rows', checked: g.parent === x.id, onSelect: () => s.editWorkspace((w) => moveGroup(w, g.id, x.id)) })),
+      'sep',
+      {
+        label: 'Delete the group…', icon: 'trash', danger: true,
+        onSelect: async () => {
+          const answer = await kit.confirm({
+            title: `Delete the group “${g.name}”?`,
+            body: <p>The processes in it are not deleted: they become ungrouped. Groups inside it move up one level.</p>,
+            actions: [{ label: 'Delete the group', value: 'delete', danger: true }, { label: 'Cancel', value: 'cancel', primary: true }],
+          })
+          if (answer === 'delete') s.editWorkspace((w) => deleteGroup(w, g.id))
+        },
+      },
+    ]
+  }
+
+  const renderGroups = (): ReactNode[] => {
+    const needle = filter.trim().toLowerCase()
+    const byId = new Map<string, FileEntry[]>()
+    for (const e of list) {
+      const id = idByPath.get(e.path)
+      if (id) byId.set(id, [...(byId.get(id) ?? []), e])
+    }
+    const placed = new Set<string>()
+    const filesOf = (n: GroupNode) => n.group.processes.flatMap((id) => byId.get(id) ?? [])
+    const count = (n: GroupNode): number => filesOf(n).length + n.children.reduce((sum, c) => sum + count(c), 0)
+    const rows = (nodes: GroupNode[], depth: number): ReactNode[] =>
+      nodes.flatMap((n) => {
+        const g = n.group
+        const files = filesOf(n)
+        files.forEach((f) => placed.add(f.path))
+        const inner = rows(n.children, depth + 1)
+        if (needle && !count(n)) return []
+        const open = !closedGroups.has(g.id) || !!needle
+        return [
+          <li key={`g:${g.id}`} className="folder group" style={{ paddingLeft: 4 + depth * 14 }}>
+            <button className="folder-main" aria-expanded={open} title={g.description} onClick={() => setClosedGroups((c) => { const x = new Set(c); if (x.has(g.id)) x.delete(g.id); else x.add(g.id); return x })}>
+              <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
+              <Icon name="rows" size={15} />
+              <span>{g.name}</span>
+              <span className="count" aria-label={plural(count(n), 'process', 'processes')}>{count(n)}</span>
+            </button>
+            <Menu label={`Actions for the group ${g.name}`} icon="more" items={groupMenu(n)} align="end" className="icon-btn small" />
+          </li>,
+          ...(open ? [...inner, ...files.map((f) => renderFile(f, depth + 1))] : []),
+        ]
+      })
+    const grouped = rows(tops, 0)
+    const rest = list.filter((e) => !placed.has(e.path))
+    const loose = rest.length
+      ? [
+          ...(tops.length ? [<li key="ungrouped" className="folder ungrouped" style={{ paddingLeft: 4 }}><span className="folder-main"><Icon name="file" size={15} /><span>Not in a group</span><span className="count">{rest.length}</span></span></li>] : []),
+          ...rest.map((e) => renderFile(e, tops.length ? 1 : 0)),
+        ]
+      : []
+    return [...grouped, ...loose]
+  }
+
   const adapter = s.adapter
   return (
     <aside className="explorer" aria-label="Files">
@@ -142,6 +232,7 @@ export function Explorer(props: {
         <div className="explorer-actions">
           <button className="icon-btn" title="New process" aria-label="New process" onClick={() => props.onNew()}><Icon name="plus" /></button>
           <button className="icon-btn" title="Import a file or paste text" aria-label="Import" onClick={props.onImport}><Icon name="upload" /></button>
+          <button className="icon-btn" title="All processes: who does what, records and links" aria-label="All processes" onClick={props.onOverview}><Icon name="matrix" /></button>
           <button className="icon-btn" title="Refresh the list" aria-label="Refresh the file list" onClick={() => void s.refresh()}><Icon name="refresh" /></button>
           {props.onClose && <button className="icon-btn close-drawer" aria-label="Close the file list" onClick={props.onClose}><Icon name="close" /></button>}
         </div>
@@ -152,6 +243,17 @@ export function Explorer(props: {
         <Icon name="search" size={15} />
         <input type="search" placeholder="Filter files" aria-label="Filter files" value={filter} onChange={(e) => setFilter(e.target.value)} />
       </label>
+      <div className="explorer-view">
+        <Seg<'folders' | 'groups'> label="Arrange the list by" value={props.view} options={[['folders', 'Folders'], ['groups', 'Groups']] as const} onChange={props.onView} />
+        {props.view === 'groups' && <button className="btn small" onClick={async () => { const name = await askName('New group'); if (name) s.editWorkspace((w) => addGroup(w, name).ws) }}><Icon name="plus" size={14} /> Group</button>}
+      </div>
+      {props.view === 'groups' && s.workspaceError && <p className="notice small error" role="alert">{s.workspaceError}</p>}
+      {props.view === 'groups' && s.workspaceDirty && !s.adapter?.autosave && !s.workspaceBroken && (
+        <div className="notice small">
+          <p>Group changes are not committed yet.</p>
+          <button className="btn small" disabled={s.workspaceSaving} onClick={() => void s.saveWorkspace({ message: 'Update process groups' })}>Commit group changes</button>
+        </div>
+      )}
       <div className="tree-scroll">
         {s.loading && !s.entries.length && <p className="hint pad">Loading…</p>}
         {s.wsError && (
@@ -166,7 +268,7 @@ export function Explorer(props: {
               <span className="file-main"><Icon name="file" size={15} /><span className="file-name">{s.file.name ?? s.file.id}</span><span className="tag">new</span></span>
             </li>
           )}
-          {renderTree(tree, 0)}
+          {props.view === 'groups' ? (s.catalogReady || !list.length ? renderGroups() : <li className="hint pad">Reading the processes…</li>) : renderTree(tree, 0)}
         </ul>
         {!s.loading && !s.wsError && !list.length && (
           <div className="empty small">

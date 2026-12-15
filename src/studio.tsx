@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildCatalog, hasProcessLinks, lookupFor, type CatalogEntry } from './catalog'
 import { importText } from './codecs'
 import { useHistory } from './history'
-import { blankProcess, parseProcess, serialize, slug } from './model'
+import { blankProcess, parseProcess, serialize, slug, uniqueId } from './model'
 import { useSettings } from './settings'
 import { SAMPLE_NAME, sampleFile, type Template } from './templates'
 import { BrowserAdapter } from './storage/browser'
@@ -113,6 +113,74 @@ export function useStudio() {
   const catalogCache = useRef(new Map<string, CatalogEntry>())
   const catalogRun = useRef<Promise<void> | null>(null)
 
+  // ---- the catalog: every process of the workspace, for links between processes, groups and the all-processes views ----
+
+  /** Reads the processes that are new or changed since the last call. Cheap to call again; one read runs at a time. */
+  const ensureCatalog = useCallback((force = false): Promise<void> => {
+    if (catalogRun.current) return catalogRun.current
+    const ad = latest.current.adapter
+    if (!ad) return Promise.resolve()
+    const token = wsToken.current
+    const cache = catalogCache.current
+    let changed = false
+    const publish = () => {
+      if (token !== wsToken.current) return
+      setCatalogState('ready')
+      if (changed) setCatalogRead([...cache.values()])
+    }
+    const run: Promise<void> = (async () => {
+      setCatalogState((s) => (s === 'ready' ? s : 'loading'))
+      for (let pass = 0; pass < 4; pass++) {
+        const wanted = latest.current.entries.filter((e) => isProcessPath(e.path))
+        for (const p of [...cache.keys()]) if (!wanted.some((e) => e.path === p)) (cache.delete(p), (changed = true))
+        const todo = wanted.filter((e) => (force && pass === 0) || e.revision === undefined || cache.get(e.path)?.revision !== e.revision)
+        if (!todo.length) break
+        changed = true
+        let next = 0
+        const worker = async () => {
+          while (next < todo.length && token === wsToken.current) {
+            const e = todo[next++]
+            try {
+              const read = await ad.read(e.path)
+              cache.set(e.path, { path: e.path, revision: e.revision ?? read.revision, file: parseProcess(read.content) })
+            } catch (err) {
+              cache.set(e.path, { path: e.path, revision: e.revision, problem: describeError(err) })
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(6, todo.length) }, worker))
+        if (token !== wsToken.current) return
+      }
+      publish()
+    })().finally(() => {
+      if (catalogRun.current === run) catalogRun.current = null
+    })
+    catalogRun.current = run
+    return run
+  }, [])
+
+  const catalog = useMemo(() => buildCatalog(catalogRead, meta.open ? { path: meta.path, file } : undefined), [catalogRead, meta.open, meta.path, file])
+
+  // processes that point at other processes need the catalog to be checked, and new or changed files keep it current
+  const needsCatalog = meta.open && hasProcessLinks(file)
+  useEffect(() => {
+    if (catalogState !== 'idle' || needsCatalog) void ensureCatalog()
+  }, [entries, catalogState, needsCatalog, ensureCatalog])
+
+  /**
+   * A process id that no other file in the workspace uses. Links between processes name the id, so two files must not share one.
+   * Reads the other processes first, so the answer is right even before anything has asked for the catalog.
+   */
+  const freshId = useCallback(async (id: string, ownPath?: string): Promise<string> => {
+    try {
+      await ensureCatalog()
+    } catch {
+      /* offline or unreadable: keep the id */
+    }
+    const taken = [...catalogCache.current.values()].filter((e) => e.file && e.path !== ownPath).map((e) => e.file!.id)
+    return taken.includes(id) ? uniqueId(taken, id) : id
+  }, [ensureCatalog])
+
   // ---- loading a process into the editor ----
 
   const load = useCallback((next: ProcessFile, at: Omit<DocMeta, 'open'>) => {
@@ -182,7 +250,8 @@ export function useStudio() {
   }, [kit])
 
   const doSave = useCallback(async (opts: SaveOptions): Promise<boolean> => {
-    const { file: snapshot, meta: m, adapter: ad, entries: list, settings: prefs } = latest.current
+    let { file: snapshot } = latest.current
+    const { meta: m, adapter: ad, entries: list, settings: prefs } = latest.current
     if (!ad || !m.open) return false
     const token = docToken.current
     let path = opts.as ?? m.path
@@ -200,6 +269,14 @@ export function useStudio() {
         const asked = await kit.prompt({ title: `Commit to ${ad.label}`, label: 'Commit message', value: fallback, ok: 'Commit', select: true })
         if (asked === null) return false
         message = asked.trim() || fallback
+      }
+    }
+    // a copy or a new file must not share the id of another process, or links to that process would be ambiguous
+    if (isNew) {
+      const id = await freshId(snapshot.id, path)
+      if (id !== snapshot.id) {
+        snapshot = { ...snapshot, id }
+        history.set(() => snapshot)
       }
     }
     const body = serialize(snapshot)
@@ -259,7 +336,7 @@ export function useStudio() {
       })
       return answer as 'overwrite' | 'copy' | 'reload' | 'cancel'
     }
-  }, [askPath, kit, loadFrom, setSettings, upsert])
+  }, [askPath, kit, loadFrom, setSettings, upsert, freshId, history.set])
 
   /** Saves one at a time, always starting from the newest state. */
   const save = useCallback((opts: SaveOptions = {}) => {
@@ -486,60 +563,6 @@ export function useStudio() {
     return () => clearTimeout(timer)
   }, [workspace, wsDirty, wsMeta.problem, adapter, settings.autosave, saveWorkspace])
 
-  // ---- the catalog: every process of the workspace, for links between processes, groups and the all-processes views ----
-
-  /** Reads the processes that are new or changed since the last call. Cheap to call again; one read runs at a time. */
-  const ensureCatalog = useCallback((force = false): Promise<void> => {
-    if (catalogRun.current) return catalogRun.current
-    const ad = latest.current.adapter
-    if (!ad) return Promise.resolve()
-    const token = wsToken.current
-    const cache = catalogCache.current
-    let changed = false
-    const publish = () => {
-      if (token !== wsToken.current) return
-      setCatalogState('ready')
-      if (changed) setCatalogRead([...cache.values()])
-    }
-    const run: Promise<void> = (async () => {
-      setCatalogState((s) => (s === 'ready' ? s : 'loading'))
-      for (let pass = 0; pass < 4; pass++) {
-        const wanted = latest.current.entries.filter((e) => isProcessPath(e.path))
-        for (const p of [...cache.keys()]) if (!wanted.some((e) => e.path === p)) (cache.delete(p), (changed = true))
-        const todo = wanted.filter((e) => (force && pass === 0) || e.revision === undefined || cache.get(e.path)?.revision !== e.revision)
-        if (!todo.length) break
-        changed = true
-        let next = 0
-        const worker = async () => {
-          while (next < todo.length && token === wsToken.current) {
-            const e = todo[next++]
-            try {
-              const read = await ad.read(e.path)
-              cache.set(e.path, { path: e.path, revision: e.revision ?? read.revision, file: parseProcess(read.content) })
-            } catch (err) {
-              cache.set(e.path, { path: e.path, revision: e.revision, problem: describeError(err) })
-            }
-          }
-        }
-        await Promise.all(Array.from({ length: Math.min(6, todo.length) }, worker))
-        if (token !== wsToken.current) return
-      }
-      publish()
-    })().finally(() => {
-      if (catalogRun.current === run) catalogRun.current = null
-    })
-    catalogRun.current = run
-    return run
-  }, [])
-
-  const catalog = useMemo(() => buildCatalog(catalogRead, meta.open ? { path: meta.path, file } : undefined), [catalogRead, meta.open, meta.path, file])
-
-  // processes that point at other processes need the catalog to be checked, and new or changed files keep it current
-  const needsCatalog = meta.open && hasProcessLinks(file)
-  useEffect(() => {
-    if (catalogState !== 'idle' || needsCatalog) void ensureCatalog()
-  }, [entries, catalogState, needsCatalog, ensureCatalog])
-
   // ---- files ----
 
   const openPath = useCallback(async (path: string) => {
@@ -550,19 +573,23 @@ export function useStudio() {
     await loadFrom(ad, path)
   }, [guard, loadFrom])
 
-  const newProcess = useCallback(async (template: Template, name: string, folder = '') => {
+  const newProcess = useCallback(async (template: Template, name: string, folder = ''): Promise<string | false> => {
     if (!(await guard())) return false
     const title = name.trim() || 'New process'
-    load(template.build(title), { path: freePath(latest.current.entries, folder, title), saved: null })
-    return true
-  }, [guard, load])
+    const built = template.build(title)
+    const id = await freshId(built.id)
+    const made = id === built.id ? built : { ...built, id }
+    load(made, { path: freePath(latest.current.entries, folder, title), saved: null })
+    return made.id
+  }, [guard, load, freshId])
 
   /** Opens something that was imported as a new, unsaved process. */
   const adopt = useCallback(async (next: ProcessFile, hint: string, folder = '') => {
     if (!(await guard())) return false
-    load(next, { path: freePath(latest.current.entries, folder, next.name ?? hint), saved: null })
+    const id = await freshId(next.id)
+    load(id === next.id ? next : { ...next, id }, { path: freePath(latest.current.entries, folder, next.name ?? hint), saved: null })
     return true
-  }, [guard, load])
+  }, [guard, load, freshId])
 
   const closeDoc = useCallback(async () => {
     if (!(await guard())) return
@@ -637,7 +664,7 @@ export function useStudio() {
       const read = await ad.read(path)
       const src = parseProcess(read.content)
       const name = `${src.name ?? src.id} copy`
-      const copy: ProcessFile = { ...src, id: slug(name, 'process'), name }
+      const copy: ProcessFile = { ...src, id: await freshId(slug(name, 'process')), name }
       const to = freePath(latest.current.entries, dirname(path), name)
       const done = await ad.write(to, serialize(copy), { message: `Copy ${path} to ${to}` })
       upsert(to, done.revision)
@@ -645,7 +672,7 @@ export function useStudio() {
     } catch (e) {
       kit.toast(`Could not copy: ${describeError(e)}`, 'error')
     }
-  }, [kit, upsert])
+  }, [kit, upsert, freshId])
 
   /** Writes any text file into the workspace, for importing without opening. */
   const writeText = useCallback(async (path: string, text: string) => {

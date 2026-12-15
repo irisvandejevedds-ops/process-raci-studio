@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import sample from '../../src/sample.raci.json'
-import { addAttachment, setAccess, updateStep, type ProcessFile } from '../../src/model'
+import { addAttachment, addHandoff, setAccess, setSubprocess, updateStep, type ProcessFile } from '../../src/model'
 import { buildCatalog } from '../../src/catalog'
-import { addPerson, addWorkspaceRole, blankWorkspace } from '../../src/workspace'
+import { addGroup, addPerson, addWorkspaceRole, assignProcess, blankWorkspace } from '../../src/workspace'
 import {
-  allRecordRows, involvement, parseViewer, processRoleIds, reachOf, recordRows, recordsTable, relations, roleIdsForKeys, roleKey, roleOptions,
+  allRecordRows, connectionsTable, groupOfProcess, involvement, processRows, processesTable, reachTable, totalsTable, parseViewer, processRoleIds, reachOf, recordRows, recordsTable, relations, roleIdsForKeys, roleKey, roleOptions,
   searchRows, takesPart, totalsByRole, viewerKeys, viewerName, viewerValue,
 } from '../../src/views'
 
@@ -155,3 +155,41 @@ test('the register is a table with a header, ready to be a CSV', () => {
   assert.equal(recordsTable([]).length, 1)
   void updateStep
 })
+
+test('the tables for all processes: who does what, role totals, the processes, and how they connect', () => {
+  const { f, ws: w0, clerk, mgr } = world()
+  const payments: ProcessFile = { schemaVersion: 1, id: 'payments', name: 'Payments', roles: [{ id: 'cashier', name: 'AP Clerk' }], nodes: [{ id: 'begin', type: 'start', label: 'Payment requested' }, { id: 'pay', type: 'task', label: 'Pay', raci: { R: ['cashier'], A: ['cashier'] } }], edges: [{ id: 'e1', source: 'begin', target: 'pay' }] }
+  const linked = { ...f, nodes: f.nodes.map((n) => (n.id === 'done' ? addHandoff(n, { process: 'payments', step: 'begin' }, 'paid') : n.id === 'post' ? { ...setSubprocess(n, { process: 'payments' }), type: 'process' } : n)) }
+  const g = addGroup(w0, 'Finance')
+  const ws = assignProcess(g.ws, 'invoice-approval', g.id)
+  const cat = buildCatalog([{ path: 'a.raci.json', file: linked }, { path: 'b.raci.json', file: payments }])
+
+  const reach = reachTable(reachOf(cat, ws, { kind: 'role', id: clerk }))
+  assert.deepEqual(reach[0], ['Process', 'Step', 'Type', 'Lane', 'Responsible', 'Accountable', 'Consulted', 'Informed', 'Document access'])
+  assert.deepEqual(reach[1], ['Invoice approval', 'Check invoice', 'task', 'Finance', 'R', '', '', '', ''])
+  assert.ok(reach.some((r) => r[0] === 'Payments' && r[1] === 'Pay' && r[4] === 'R' && r[5] === 'A'), 'the other process counts, through the shared role')
+  assert.ok(reach.some((r) => r[1] === 'Travel policy' && r[8] === 'Can edit'))
+
+  const totals = totalsTable(cat, ws)
+  assert.deepEqual(totals[0], ['Role', 'Shared role', 'Responsible', 'Accountable', 'Consulted', 'Informed', 'Processes', 'People'])
+  assert.deepEqual(totals[1], ['AP Clerk', 'Yes', '4', '2', '1', '0', '2', 'Ana Costa'])
+  assert.equal(totals[2][0], 'Manager')
+  assert.equal(totals.find((r) => r[0] === 'Counsel')![1], 'No', 'a role no shared role matches is marked')
+  void mgr
+
+  const rows = processRows(cat, ws)
+  assert.deepEqual(rows.map((r) => [r.name, r.group, r.handoffsOut, r.handoffsIn]), [['Payments', '', 0, 2], ['Invoice approval', 'Finance', 2, 0]], 'ungrouped first, then by group')
+  assert.equal(groupOfProcess(ws, 'invoice-approval'), 'Finance')
+  assert.equal(groupOfProcess(ws, 'payments'), '')
+  assert.deepEqual(processesTable(rows)[0].slice(0, 3), ['Process', 'Group', 'File'])
+
+  const conn = connectionsTable(cat)
+  assert.equal(conn.length, 3)
+  assert.deepEqual(conn.slice(1).map((r) => [r[0], r[1], r[2], r[3], r[4], r[5], r[6]]).sort(), [
+    ['Invoice approval', 'Done', 'Hand-off', 'Payments', 'Payment requested', 'paid', 'Yes'],
+    ['Invoice approval', 'Post payment', 'Sub-process', 'Payments', '', '', 'Yes'],
+  ])
+  // a link to a process that is not there is marked
+  const lonely = buildCatalog([{ path: 'a.raci.json', file: linked }])
+  assert.deepEqual(connectionsTable(lonely).slice(1).map((r) => r[6]), ['No', 'No'])
+}) 

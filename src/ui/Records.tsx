@@ -2,7 +2,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { platformLabel, safeHref, shortAddress } from '../attachments'
 import { csvText } from '../codecs/csv'
-import type { ProcessFile, WorkspaceFile } from '../types'
+import type { ProcessFile, Role, WorkspaceFile } from '../types'
 import { RELATION_NAMES, recordRows, recordsTable, relations, searchRows, type RecordRow, type Viewer } from '../views'
 import { Icon } from './icons'
 import { copyText, download, plural, useKit } from './kit'
@@ -46,6 +46,55 @@ export function Places({ row, max = 2 }: { row: RecordRow; max?: number }) {
   )
 }
 
+/** The register as a table. With `process`, a column says which process each record belongs to. */
+export function RecordsTable(props: {
+  rows: RecordRow[]
+  process?: { onOpen(row: RecordRow): void }
+  /** Marks the roles of whoever is in view, to say how they relate to each record */
+  mine?: (r: Role) => boolean
+  selected?: string
+  onPick(row: RecordRow): void
+}) {
+  const { rows, mine } = props
+  return (
+    <div className="scroll">
+      <table className="records-table">
+        <thead>
+          <tr>
+            <th scope="col" className="stub">Record</th>
+            {props.process && <th scope="col">Process</th>}
+            <th scope="col">Responsible</th>
+            <th scope="col">Where kept</th>
+            <th scope="col">Can edit</th>
+            <th scope="col">Can read</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const rel = mine ? relations(r, mine) : []
+            return (
+              <tr key={r.key} className={r.step.id === props.selected ? 'sel' : ''} data-record={r.key}>
+                <th scope="row">
+                  <button className="step-name" onClick={() => props.onPick(r)} title={props.process ? 'Open this process' : 'Show this on the diagram'}>
+                    <span>{r.title}</span>
+                    {r.kind === 'link' && <small>on {r.step.label}</small>}
+                  </button>
+                  {rel.length > 0 && <span className="relations">{rel.map((x) => <span className={`tag rel-${x}`} key={x}>{RELATION_NAMES[x]}</span>)}</span>}
+                </th>
+                {props.process && <td><button className="link" onClick={() => props.process!.onOpen(r)}>{r.process.name}</button></td>}
+                <td><RoleChips roles={r.responsible} people={r.people.responsible} /></td>
+                <td><Places row={r} /></td>
+                <td>{r.kind === 'link' ? <span className="none" title="Links have no edit list; open the step to name who may edit">·</span> : <RoleChips roles={r.editors} people={r.people.editors} />}</td>
+                <td>{r.kind === 'link' ? <span className="none">·</span> : <RoleChips roles={r.readers} people={r.people.readers} />}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 export function Records(props: {
   file: ProcessFile
   ws: WorkspaceFile
@@ -66,7 +115,7 @@ export function Records(props: {
   const [everything, setEverything] = useState(false)
   const kit = useKit()
   const all = useMemo(() => recordRows(file, ws, { links, path: props.path }), [file, ws, links, props.path])
-  const mine = (r: { id: string }) => !!focusRoles?.includes(r.id)
+  const mine = (r: Role) => !!focusRoles?.includes(r.id)
   const rows = useMemo(() => {
     const filtered = focusRoles && !everything ? all.filter((r) => relations(r, mine).length) : all
     return searchRows(filtered, q)
@@ -106,39 +155,7 @@ export function Records(props: {
         </p>
       )}
       {rows.length > 0 ? (
-        <div className="scroll">
-          <table className="records-table">
-            <thead>
-              <tr>
-                <th scope="col" className="stub">Record</th>
-                <th scope="col">Responsible</th>
-                <th scope="col">Where kept</th>
-                <th scope="col">Can edit</th>
-                <th scope="col">Can read</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => {
-                const rel = focusRoles ? relations(r, mine) : []
-                return (
-                  <tr key={r.key} className={r.step.id === props.selected ? 'sel' : ''} data-record={r.key}>
-                    <th scope="row">
-                      <button className="step-name" onClick={() => props.onPick(r.step.id)} title="Show this on the diagram">
-                        <span>{r.title}</span>
-                        {r.kind === 'link' && <small>on {r.step.label}</small>}
-                      </button>
-                      {rel.length > 0 && <span className="relations">{rel.map((x) => <span className={`tag rel-${x}`} key={x}>{RELATION_NAMES[x]}</span>)}</span>}
-                    </th>
-                    <td><RoleChips roles={r.responsible} people={r.people.responsible} /></td>
-                    <td><Places row={r} /></td>
-                    <td>{r.kind === 'link' ? <span className="none" title="Links have no edit list; open the step to name who may edit">·</span> : <RoleChips roles={r.editors} people={r.people.editors} />}</td>
-                    <td>{r.kind === 'link' ? <span className="none">·</span> : <RoleChips roles={r.readers} people={r.people.readers} />}</td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+        <RecordsTable rows={rows} mine={focusRoles ? mine : undefined} selected={props.selected} onPick={(r) => props.onPick(r.step.id)} />
       ) : (
         <div className="empty">
           {documents === 0 && !links ? (

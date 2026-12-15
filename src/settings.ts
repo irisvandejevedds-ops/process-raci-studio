@@ -26,6 +26,8 @@ export interface Settings {
   askCommitMessage: boolean
   matrixOrder: 'flow' | 'file'
   showImportable: boolean
+  /** how the file list is arranged: by folder, or by the process groups */
+  explorerView: 'folders' | 'groups'
   rules: RuleConfig
   /** the explorer on the left and the matrix panel on the right; undefined means "decide from the screen width" */
   drawer?: boolean
@@ -50,6 +52,7 @@ export const DEFAULTS: Settings = {
   askCommitMessage: true,
   matrixOrder: 'flow',
   showImportable: true,
+  explorerView: 'folders',
   rules: {},
   panel: true,
   panelWidth: 460,
@@ -65,6 +68,7 @@ function read(): Settings {
     const ok = (v: unknown): v is Colors => !!v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'string')
     merged.colors = c && typeof c === 'object' && ok((c as Record<string, unknown>).light) && ok((c as Record<string, unknown>).dark) ? (c as Settings['colors']) : { light: {}, dark: {} }
     if (!['sharp', 'soft', 'round'].includes(merged.corners)) merged.corners = DEFAULTS.corners
+    if (!['folders', 'groups'].includes(merged.explorerView)) merged.explorerView = DEFAULTS.explorerView
     return merged
   } catch {
     return DEFAULTS

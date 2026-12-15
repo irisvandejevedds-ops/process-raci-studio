@@ -2,9 +2,9 @@
 // Pure. Works on one process (with the roles of that process) or across all of them (with workspace roles).
 import { flowOrder, hasRaci, lettersFor } from './model'
 import { platformLabel, platformOf } from './attachments'
-import type { Catalog } from './catalog'
+import { crossLinks, linksOf, type Catalog } from './catalog'
 import type { Letter, Person, ProcessFile, Role, Step, WorkspaceFile } from './types'
-import { peopleForProcessRole, workspaceRoleFor } from './workspace'
+import { groupOf, groupPath, peopleForProcessRole, workspaceRoleFor } from './workspace'
 
 /** Whom to look through: one role, or one person (who stands for all the roles they fill). */
 export type Viewer = { kind: 'role'; id: string } | { kind: 'person'; id: string }
@@ -236,4 +236,91 @@ export function recordsTable(rows: RecordRow[], opts: { process?: boolean } = {}
     r.locations.map((l) => platformLabel(l.platform)).join('; '), r.locations.map((l) => l.url).join('; '),
     names(r.editors), names(r.people.editors), names(r.readers), names(r.people.readers),
   ])]
+}
+
+// ---- tables for the all-processes views ----
+
+/** What one viewer takes part in, as a table: one row per step. */
+export function reachTable(reach: Reach[]): string[][] {
+  const head = ['Process', 'Step', 'Type', 'Lane', 'Responsible', 'Accountable', 'Consulted', 'Informed', 'Document access']
+  const rows = reach.flatMap((r) => r.steps.map((i) => [
+    r.process.name ?? r.process.id,
+    i.step.label || i.step.id,
+    i.step.type,
+    r.process.lanes?.find((l) => l.id === i.step.lane)?.name ?? '',
+    ...RACI_ORDER.map((l) => (i.letters.includes(l) ? l : '')),
+    i.access === 'editors' ? 'Can edit' : i.access === 'readers' ? 'Can read' : '',
+  ]))
+  return [head, ...rows]
+}
+
+/** How often each role is Responsible, Accountable, Consulted or Informed across all processes, with the people who fill it. */
+export function totalsTable(cat: Catalog, ws: WorkspaceFile): string[][] {
+  const totals = totalsByRole(cat, ws)
+  const options = roleOptions(ws, [...cat.byId.values()].map((e) => e.file!))
+  return [
+    ['Role', 'Shared role', 'Responsible', 'Accountable', 'Consulted', 'Informed', 'Processes', 'People'],
+    ...options.map((o) => {
+      const t = totals.get(o.key)
+      return [o.name, o.shared ? 'Yes' : 'No', String(t?.R ?? 0), String(t?.A ?? 0), String(t?.C ?? 0), String(t?.I ?? 0), String(t?.processes ?? 0), ws.people.filter((p) => p.roles.includes(o.key)).map((p) => p.name).join('; ')]
+    }),
+  ]
+}
+
+export interface ProcessRow {
+  id: string
+  name: string
+  path: string
+  /** Where it sits in the groups, such as "Finance / Month end" */
+  group: string
+  steps: number
+  roles: number
+  documents: number
+  links: number
+  handoffsOut: number
+  handoffsIn: number
+}
+
+/** One row per readable process, with the group it is in and how it connects to other processes. */
+export function processRows(cat: Catalog, ws: WorkspaceFile): ProcessRow[] {
+  return [...cat.byId.values()].map((e) => {
+    const f = e.file!
+    const g = groupOfProcess(ws, f.id)
+    const { outgoing, incoming } = linksOf(cat, f.id)
+    return {
+      id: f.id,
+      name: f.name ?? f.id,
+      path: e.path,
+      group: g,
+      steps: f.nodes.length,
+      roles: f.roles.length,
+      documents: f.nodes.filter((n) => n.type === 'document').length,
+      links: f.nodes.reduce((n, s) => n + (s.attachments?.length ?? 0), 0),
+      handoffsOut: outgoing.length,
+      handoffsIn: incoming.length,
+    }
+  }).sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name))
+}
+
+/** "Finance / Month end" for a process, or an empty string when it is in no group. */
+export function groupOfProcess(ws: WorkspaceFile, processId: string): string {
+  const g = groupOf(ws, processId)
+  return g ? groupPath(ws, g.id).join(' / ') : ''
+}
+
+export function processesTable(rows: ProcessRow[]): string[][] {
+  return [
+    ['Process', 'Group', 'File', 'Steps', 'Roles', 'Documents', 'Links and files', 'Hand-offs out', 'Hand-offs in'],
+    ...rows.map((r) => [r.name, r.group, r.path, String(r.steps), String(r.roles), String(r.documents), String(r.links), String(r.handoffsOut), String(r.handoffsIn)]),
+  ]
+}
+
+/** The links between processes as a table: from where, to where, and what is handed over. */
+export function connectionsTable(cat: Catalog): string[][] {
+  const name = (id: string) => cat.byId.get(id)?.file?.name ?? id
+  const step = (pid: string, sid: string | undefined) => (sid ? cat.byId.get(pid)?.file?.nodes.find((n) => n.id === sid)?.label ?? sid : '')
+  return [
+    ['From process', 'From step', 'Kind', 'To process', 'To step', 'Handed over', 'Found'],
+    ...crossLinks(cat).map((l) => [name(l.from.process), step(l.from.process, l.from.step), l.kind === 'handoff' ? 'Hand-off' : 'Sub-process', name(l.to.process), step(l.to.process, l.to.step), l.label ?? '', l.found ? 'Yes' : 'No']),
+  ]
 }

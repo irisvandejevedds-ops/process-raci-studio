@@ -107,7 +107,7 @@ export function SettingsDialog(props: { settings: Settings; onChange(patch: Part
 
 // ---- new process ----
 
-export function NewDialog(props: { folder?: string; onCreate(t: Template, name: string, folder: string): void; onClose(): void }) {
+export function NewDialog(props: { folder?: string; group?: string; onCreate(t: Template, name: string, folder: string): void; onClose(): void }) {
   const [name, setName] = useState('')
   const [tpl, setTpl] = useState(TEMPLATES[0].id)
   const input = useRef<HTMLInputElement>(null)
@@ -127,6 +127,7 @@ export function NewDialog(props: { folder?: string; onCreate(t: Template, name: 
           <input ref={input} id="f-new-name" placeholder="Employee onboarding" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
         {props.folder && <p className="hint">In the folder <code>{props.folder}</code>.</p>}
+        {props.group && <p className="hint">In the group <b>{props.group}</b>.</p>}
         <fieldset className="templates">
           <legend>Start from</legend>
           {TEMPLATES.map((t) => (

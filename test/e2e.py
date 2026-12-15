@@ -1922,6 +1922,183 @@ def roleviews(app):
 
 
 @section
+def groups(app):
+    """Process groups in the file list, moving processes between them, and every process keeping an id of its own."""
+    PAYMENTS = '{"schemaVersion":1,"id":"payments","name":"Payments","roles":[{"id":"clerk","name":"AP Clerk"}],"nodes":[{"id":"begin","type":"start","label":"Payment requested"},{"id":"pay","type":"task","label":"Pay","raci":{"R":["clerk"],"A":["clerk"]}},{"id":"receipt","type":"document","label":"Receipt","raci":{"R":["clerk"],"A":["clerk"]},"access":{"editors":["clerk"]},"attachments":[{"id":"a1","title":"Receipt template","url":"https://contoso.sharepoint.com/sites/fin/receipt.docx"}]},{"id":"finish","type":"end","label":"Paid"}],"edges":[{"id":"e1","source":"begin","target":"pay"},{"id":"e2","source":"pay","target":"receipt"},{"id":"e3","source":"receipt","target":"finish"}]}'
+    WS = '{"schemaVersion":1,"kind":"workspace","id":"acme","name":"Acme","roles":[{"id":"clerk","name":"AP Clerk"},{"id":"mgr","name":"Manager"},{"id":"counsel","name":"Counsel"}],"people":[{"id":"ana","name":"Ana Costa","icon":"🦊","roles":["clerk","mgr"]},{"id":"bo","name":"Bo Lin","roles":["counsel"]}]}'
+    app.open()
+    app.settle()
+    app.pg.evaluate(PUT_STORED, ["payments.raci.json", PAYMENTS])
+    app.pg.evaluate(PUT_STORED, ["workspace.raci-workspace.json", WS])
+    app.reload()
+    if not app.pg.locator(".explorer").count():
+        app.key("b")
+        app.pg.wait_for_selector(".explorer")
+    names = lambda: app.pg.locator(".explorer .file-name").all_inner_texts()
+    check("the list starts arranged by folder", app.pg.get_by_role("radio", name="Folders").get_attribute("aria-checked") == "true" and sorted(names()) == ["invoice-approval", "payments"], names())
+    app.pg.get_by_role("radio", name="Groups").click()
+    app.pg.wait_for_selector(".explorer .file-name")
+    check("Groups shows the processes, and none is in a group yet", sorted(names()) == ["invoice-approval", "payments"] and app.pg.locator(".explorer .folder.group").count() == 0, names())
+
+    # a group, and a process moved into it
+    app.pg.locator(".explorer-view").get_by_role("button", name=re.compile("Group")).click()
+    app.pg.wait_for_timeout(250)
+    app.dialog().get_by_label("Group name").fill("Finance")
+    app.dialog().get_by_role("button", name="Save").click()
+    app.pg.wait_for_timeout(300)
+    check("a new group appears, empty", app.pg.locator(".explorer .folder.group").count() == 1 and "Finance" in app.pg.locator(".explorer .folder.group").first.inner_text(), app.pg.locator(".explorer .folder.group").all_inner_texts())
+    app.pg.get_by_role("button", name="Actions for invoice-approval").click()
+    app.pg.get_by_role("menuitem", name=re.compile("Move to a group")).click()
+    app.pg.wait_for_timeout(300)
+    check("Move to a group asks which one", "Move" in app.dialog().inner_text() and app.dialog().get_by_role("radio", name=re.compile("Finance")).count() == 1, app.dialog().inner_text()[:150])
+    app.dialog().get_by_role("radio", name=re.compile("Finance")).check()
+    app.dialog().get_by_role("button", name="Move", exact=True).click()
+    app.pg.wait_for_timeout(300)
+    rows = app.pg.locator(".explorer .tree > li").all_inner_texts()
+    check("the process is listed inside its group, and the group counts it", "Finance" in rows[0] and "invoice-approval" in rows[1] and rows[0].strip().endswith("1") and "Not in a group" in rows[2] and "payments" in rows[3], rows)
+
+    # a group inside it, and a new process created straight into it
+    app.pg.get_by_role("button", name="Actions for the group Finance").click()
+    app.pg.get_by_role("menuitem", name=re.compile("New group inside")).click()
+    app.pg.wait_for_timeout(250)
+    app.dialog().get_by_label("Group name").fill("Month end")
+    app.dialog().get_by_role("button", name="Save").click()
+    app.pg.wait_for_timeout(300)
+    app.pg.get_by_role("button", name="Actions for the group Month end").click()
+    app.pg.get_by_role("menuitem", name=re.compile("New process in this group")).click()
+    app.pg.wait_for_timeout(300)
+    check("the new-process dialog says which group it is for", "Finance / Month end" in app.dialog().inner_text(), app.dialog().inner_text()[:200])
+    app.dialog().get_by_label("Name").fill("Close the books")
+    app.dialog().get_by_role("button", name="Create").click()
+    app.pg.wait_for_timeout(600)
+    app.settle()
+    ws = app.stored_doc("workspace.raci-workspace.json")
+    check("the workspace file holds the groups, nested, and the new process by its id", ws and valid_workspace(ws) and [g["id"] for g in ws["groups"]] == ["finance", "month-end"] and ws["groups"][1].get("parent") == "finance" and ws["groups"][1]["processes"] == ["close-the-books"] and ws["groups"][0]["processes"] == ["invoice-approval"], ws and ws.get("groups"))
+    check("the people and roles already there were kept", ws and len(ws["people"]) == 2 and len(ws["roles"]) == 3)
+
+    # collapse, rename, move, delete
+    app.pg.get_by_role("button", name=re.compile("^Finance")).first.click()
+    check("a group collapses", app.pg.locator(".explorer .folder.group").count() == 1 and "invoice-approval" not in " ".join(names()), names())
+    app.pg.get_by_role("button", name=re.compile("^Finance")).first.click()
+    app.pg.get_by_role("button", name="Actions for the group Month end").click()
+    app.pg.get_by_role("menuitem", name=re.compile("^Rename")).click()
+    app.pg.wait_for_timeout(250)
+    app.dialog().get_by_label("Group name").fill("Closing")
+    app.dialog().get_by_role("button", name="Save").click()
+    app.pg.wait_for_timeout(300)
+    check("a group can be renamed", app.pg.locator(".explorer .folder.group", has_text="Closing").count() == 1)
+    app.pg.get_by_role("button", name="Actions for the group Closing").click()
+    app.pg.get_by_role("menuitem", name="Top level").click()
+    app.pg.wait_for_timeout(300)
+    ws = (app.settle(), app.stored_doc("workspace.raci-workspace.json"))[1]
+    check("a group can be moved to the top level", [g for g in ws["groups"] if g["id"] == "month-end"][0].get("parent") is None, ws["groups"])
+    app.pg.get_by_role("button", name="Actions for the group Finance").click()
+    app.pg.get_by_role("menuitem", name=re.compile("^Move the group into")).count()  # a header, not a button
+    app.pg.keyboard.press("Escape")
+    app.pg.get_by_role("button", name="Actions for the group Closing").click()
+    app.pg.get_by_role("menuitem", name=re.compile("^Delete the group")).click()
+    app.pg.wait_for_timeout(250)
+    check("deleting a group says its processes are kept", "not deleted" in app.dialog().inner_text(), app.dialog().inner_text()[:200])
+    app.dialog().get_by_role("button", name="Delete the group").click()
+    app.pg.wait_for_timeout(300)
+    ws = (app.settle(), app.stored_doc("workspace.raci-workspace.json"))[1]
+    check("the group is gone and its process is not", [g["id"] for g in ws["groups"]] == ["finance"] and "close-the-books.raci.json" in app.pg.evaluate(LIST_STORED))
+
+    # every process has an id of its own, even a copy saved under another name
+    app.pg.get_by_role("radio", name="Folders").click()
+    app.pg.get_by_role("button", name="Actions for payments").click()
+    app.pg.get_by_role("menuitem", name="Duplicate").click()
+    app.pg.wait_for_timeout(600)
+    paths = [p for p in app.pg.evaluate(LIST_STORED) if p.endswith(".raci.json")]
+    ids = [app.stored_doc(p)["id"] for p in paths]
+    check("a duplicate gets an id no other process has", len(ids) == len(set(ids)) and len(paths) == 4, (paths, ids))
+    app.pg.get_by_role("button", name="Actions for payments", exact=True).click()
+    app.pg.get_by_role("menuitem", name="Open").click()
+    app.pg.wait_for_timeout(500)
+    app.key("Control+Shift+s")
+    app.pg.wait_for_timeout(300)
+    app.dialog().get_by_label("File name").fill("payments-again")
+    app.dialog().get_by_role("button", name="Save", exact=True).click()
+    app.pg.wait_for_timeout(900)
+    again = app.stored_doc("payments-again.raci.json")
+    check("Save as keeps the original and gives the copy its own id", again and again["id"] != "payments" and app.stored_doc("payments.raci.json")["id"] == "payments", again and again["id"])
+    check("no console errors", not app.errors, app.errors[:3])
+
+
+@section
+def overview(app):
+    """The all-processes view: roles and people across every process, the records of all of them, and how the processes connect."""
+    PAYMENTS = '{"schemaVersion":1,"id":"payments","name":"Payments","roles":[{"id":"clerk","name":"AP Clerk"}],"nodes":[{"id":"begin","type":"start","label":"Payment requested"},{"id":"pay","type":"task","label":"Pay","raci":{"R":["clerk"],"A":["clerk"]}},{"id":"receipt","type":"document","label":"Receipt","raci":{"R":["clerk"],"A":["clerk"]},"access":{"editors":["clerk"]},"attachments":[{"id":"a1","title":"Receipt template","url":"https://contoso.sharepoint.com/sites/fin/receipt.docx"}]},{"id":"finish","type":"end","label":"Paid"}],"edges":[{"id":"e1","source":"begin","target":"pay"},{"id":"e2","source":"pay","target":"receipt"},{"id":"e3","source":"receipt","target":"finish"}]}'
+    WS = '{"schemaVersion":1,"kind":"workspace","id":"acme","name":"Acme","roles":[{"id":"clerk","name":"AP Clerk"},{"id":"mgr","name":"Manager"},{"id":"counsel","name":"Counsel"}],"people":[{"id":"ana","name":"Ana Costa","icon":"🦊","roles":["clerk","mgr"]},{"id":"bo","name":"Bo Lin","roles":["counsel"]}]}'
+    app.open()
+    app.settle()
+    # the sample hands its end over to the start of Payments, and one of its steps stands for Payments
+    d = app.doc()
+    d["nodes"] = [dict(n, **({"handoffs": [{"id": "h1", "process": "payments", "step": "begin", "label": "paid invoice"}]} if n["id"] == "done" else {})) for n in d["nodes"]]
+    d["nodes"] = [dict(n, **({"type": "process", "subprocess": {"process": "payments"}} if n["id"] == "post" else {})) for n in d["nodes"]]
+    app.pg.evaluate(PUT_STORED, ["invoice-approval.raci.json", json.dumps(d)])
+    app.pg.evaluate(PUT_STORED, ["payments.raci.json", PAYMENTS])
+    app.pg.evaluate(PUT_STORED, ["workspace.raci-workspace.json", WS])
+    app.reload()
+    app.pg.get_by_role("button", name="More", exact=True).click()
+    app.pg.get_by_role("menuitem", name=re.compile("^All processes")).click()
+    app.pg.wait_for_selector("dialog[open] .who table")
+    dlg = lambda: app.dialog().last
+    check("it opens on who does what, with a row for each role", dlg().get_by_role("tab", name="Who does what").get_attribute("aria-selected") == "true" and dlg().locator(".who tbody tr").count() >= 3, dlg().inner_text()[:200])
+    clerk = dlg().locator(".who tbody tr", has_text="AP Clerk").first.inner_text().replace("\n", " ").split()
+    check("a role's row counts its R, A, C and I across both processes", "2" in clerk, clerk)
+    check("the people who fill a role are shown", dlg().locator(".who tbody tr", has_text="AP Clerk").locator(".avatar").count() == 1)
+    app.pg.screenshot(path=str(SHOTS / "overview-roles.png"))
+    with app.pg.expect_download() as dl:
+        dlg().get_by_role("button", name=re.compile("CSV")).first.click()
+    text = Path(dl.value.path()).read_text()
+    check("the table downloads as a CSV", text.splitlines()[0].startswith("Role,Shared role,Responsible") and "AP Clerk" in text, text[:150])
+
+    # one role
+    dlg().get_by_role("button", name="AP Clerk").first.click()
+    app.pg.wait_for_timeout(300)
+    check("choosing a role lists every process it takes part in, with its steps", dlg().locator(".who-process").count() == 2 and "Check invoice" in dlg().inner_text() and "Pay" in dlg().inner_text(), dlg().inner_text()[:300])
+    check("the View as box follows", dlg().locator("select[aria-label='View as']").input_value() == "role:clerk")
+    # one person: everything the roles they fill take part in
+    dlg().locator("select[aria-label='View as']").select_option(label="Bo Lin")
+    app.pg.wait_for_timeout(300)
+    check("a person who fills only Counsel sees only Counsel's steps", "Review terms" in dlg().inner_text() and "Check invoice" not in dlg().inner_text(), dlg().inner_text()[:300])
+    dlg().locator("select[aria-label='View as']").select_option(label="Ana Costa")
+    app.pg.wait_for_timeout(300)
+    check("a person who is a clerk and a manager sees both", "Check invoice" in dlg().inner_text() and "Post payment" in dlg().inner_text() and "Pay" in dlg().inner_text())
+    # open a step in its process
+    dlg().get_by_role("button", name=re.compile(r"^Pay\s*task$")).first.click()
+    app.pg.wait_for_timeout(900)
+    check("a step opens its process and selects it", app.dialog().count() == 0 and app.pg.locator(".doc-title").inner_text() == "Payments" and app.pg.locator("#f-label").input_value() == "Pay", (app.pg.locator(".doc-title").inner_text(), app.pg.locator("#f-label").count()))
+
+    # records of every process
+    app.pg.get_by_role("button", name="More", exact=True).click()
+    app.pg.get_by_role("menuitem", name=re.compile("^All processes")).click()
+    app.pg.wait_for_selector("dialog[open] .who table, dialog[open] .who section")
+    dlg().get_by_role("tab", name="Records").click()
+    app.pg.wait_for_timeout(300)
+    check("Records lists the documents of all processes with the process they belong to", dlg().locator(".records-table tbody tr").count() == 1 and "Receipt" in dlg().inner_text() and "Payments" in dlg().locator(".records-table tbody").inner_text(), dlg().inner_text()[:300])
+    check("with where it is kept", "sharepoint" in dlg().locator(".records-table tbody").inner_text().lower())
+    dlg().locator("select[aria-label='View as']").select_option(label="Counsel")
+    app.pg.wait_for_timeout(300)
+    check("as a role with no part in it, the records are none", dlg().locator(".records-table tbody tr").count() == 0 and "nothing to do with any record" in dlg().inner_text(), dlg().inner_text()[:200])
+    dlg().locator("select[aria-label='View as']").select_option(value="")
+
+    # the processes and how they connect
+    dlg().get_by_role("tab", name="Processes").click()
+    app.pg.wait_for_timeout(300)
+    check("Processes lists each one, with its counts", dlg().locator(".processes-table tbody tr").count() == 2, dlg().inner_text()[:200])
+    inv = dlg().locator(".processes-table tbody tr", has_text="Invoice approval").inner_text().replace("\n", " ")
+    check("and the hand-offs out and in", "Payments" in dlg().inner_text() and inv.split()[-2:] == ["2", "0"], inv)
+    conn = dlg().locator(".connections tbody tr")
+    check("the links between processes are listed, hand-offs and sub-processes", conn.count() == 2 and "Hand-off" in dlg().locator(".connections").inner_text() and "Sub-process" in dlg().locator(".connections").inner_text() and "paid invoice" in dlg().locator(".connections").inner_text(), dlg().locator(".connections").inner_text()[:300])
+    app.pg.screenshot(path=str(SHOTS / "overview-processes.png"))
+    app.key("Escape")
+    app.pg.wait_for_timeout(200)
+    check("no console errors", not app.errors, app.errors[:3])
+
+
+@section
 def a11y(app):
     """Screen readers and keyboards: every control has a name, dialogs are labelled, focus is visible, text is readable."""
     app.open()
