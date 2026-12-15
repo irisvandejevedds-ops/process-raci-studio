@@ -5,7 +5,9 @@ import {
   Background, BackgroundVariant, ConnectionMode, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, useNodesState, useReactFlow,
   type Connection, type Edge, type Node, type NodeChange, type NodeProps, type OnConnectEnd,
 } from '@xyflow/react'
-import { bandAt, sides } from '../layout'
+import { LABEL_W, bandAt, layout as layoutOf, sides } from '../layout'
+import { isRealChange } from '../diff'
+import type { Changes } from '../useVersions'
 import { NODE_H, NODE_W, layout, needsRaci, type Letter, type Point, type ProcessFile, type Step } from '../model'
 import { takesPart } from '../views'
 import type { Settings } from '../settings'
@@ -38,6 +40,8 @@ export interface CanvasProps {
   processNames?: Map<string, string>
   /** Highlight what these roles take part in and dim the rest. Empty means they take part in nothing here. */
   focusRoles?: string[]
+  /** What changed since another version: steps and links are marked, and what was removed is drawn faintly where it was */
+  changes?: Changes
   settings: Pick<Settings, 'edgeStyle' | 'snap' | 'minimap' | 'nodeDetail'>
   wide: boolean
   onSelect(sel: Selection): void
@@ -77,6 +81,8 @@ interface StepData extends Record<string, unknown> {
   /** how many links and files, and hand-offs to other processes, the step carries */
   clips: number
   hands: number
+  /** what happened to the step since the version being compared with */
+  change?: 'added' | 'changed' | 'removed'
 }
 
 const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
@@ -84,7 +90,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
   const diamond = data.kind === 'decision'
   const doc = data.kind === 'document'
   return (
-    <div className={`step ${data.kind.startsWith('x-') ? 'custom' : data.kind}${data.active ? ' active' : ''}${data.grouped ? ' grouped' : ''}${data.issue ? ' warn' : ''}${data.dim ? ' dim' : ''}`} title={data.tip}>
+    <div className={`step ${data.kind.startsWith('x-') ? 'custom' : data.kind}${data.active ? ' active' : ''}${data.grouped ? ' grouped' : ''}${data.issue ? ' warn' : ''}${data.dim ? ' dim' : ''}${data.change ? ` diff diff-${data.change}` : ''}`} title={data.tip}>
       {diamond && (
         <svg className="shape" viewBox="0 0 136 58" preserveAspectRatio="none" aria-hidden="true">
           <polygon points="68,1.5 134.5,29 68,56.5 1.5,29" />
@@ -111,6 +117,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
         </span>
       )}
       {data.issue && <span className="flag" aria-hidden="true">!</span>}
+      {data.change && <span className="diff-badge" aria-hidden="true">{data.change === 'added' ? 'new' : data.change === 'removed' ? 'removed' : 'edited'}</span>}
       {data.active && data.kind !== 'end' && (
         <button className="step-add nodrag nopan" aria-label="Add a step after this one" title="Add a step after this one" onClick={(e) => (e.stopPropagation(), actions.add(data.id))}>+</button>
       )}
@@ -128,7 +135,8 @@ const LaneNode = memo(function LaneNode({ data }: NodeProps<Node<LaneData>>) {
   )
 })
 
-const nodeTypes = { step: StepNode, lane: LaneNode }
+// a step that was removed since the version being compared with is drawn with the same component, but is not a step of this process
+const nodeTypes = { step: StepNode, ghost: StepNode, lane: LaneNode }
 
 const NAMES: Record<Letter, string> = { R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' }
 const ORDER: Letter[] = ['R', 'A', 'C', 'I']
@@ -142,7 +150,7 @@ function describe(step: Step, roles: Map<string, string>): { detail?: string; ti
 }
 
 function flowGraph(props: CanvasProps, dropLane: number | undefined) {
-  const { file, selection, issues, roleNames, processNames, focusRoles, settings } = props
+  const { file, selection, issues, roleNames, processNames, focusRoles, settings, changes } = props
   const L = layout(file)
   const together = props.group.length >= 2
   const selectedStep = selection?.kind === 'step' && !together ? selection.id : undefined
@@ -162,6 +170,8 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
   const steps: Node[] = file.nodes.map((s) => {
     const mine = focusRoles ? takesPart(s, focusRoles) : undefined
     const { detail, tip } = describe(s, roleNames)
+    const ch = changes?.index.steps.get(s.id)
+    const change = ch && isRealChange(ch) ? (ch.kind === 'removed' ? undefined : ch.kind) : undefined
     const data: StepData = {
       id: s.id,
       label: s.label,
@@ -176,7 +186,9 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
       tip,
       clips: s.attachments?.length ?? 0,
       hands: s.handoffs?.length ?? 0,
+      change,
     }
+    if (change && ch) data.tip = `${tip}\n${change === 'added' ? 'New since the version compared with' : `Changed: ${changedWords(ch)}`}`
     return {
       id: s.id,
       type: 'step',
@@ -184,15 +196,45 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
       width: NODE_W,
       height: NODE_H,
       selected: data.active || data.grouped,
-      ariaLabel: `${s.label || 'Untitled step'}, ${s.type}`,
+      ariaLabel: `${s.label || 'Untitled step'}, ${s.type}${change ? `, ${change === 'added' ? 'new' : 'changed'}` : ''}`,
       data,
     }
   })
+  // what was removed is drawn faintly where it used to be, so a removal can be seen on the diagram
+  const ghosts: Node[] = []
+  const ghostOf = new Map<string, string>()
+  if (changes?.base) {
+    const was = layoutOf(changes.base.doc)
+    for (const r of changes.index.removedSteps) {
+      const rel = was.rel.get(r.id)
+      if (!rel) continue
+      const lane = file.lanes?.findIndex((l) => l.id === r.step.lane) ?? -1
+      const band = L.bands.length ? L.bands[lane >= 0 ? lane : L.bands.length - 1] : undefined
+      const at = band ? { x: LABEL_W + rel.x, y: band.y + rel.y } : rel
+      const id = `ghost:${r.id}`
+      ghostOf.set(r.id, id)
+      ghosts.push({
+        id,
+        type: 'ghost',
+        position: at,
+        width: NODE_W,
+        height: NODE_H,
+        draggable: false,
+        selectable: false,
+        focusable: false,
+        connectable: false,
+        zIndex: 0,
+        ariaLabel: `${r.step.label || 'Untitled step'}, ${r.step.type}, removed`,
+        data: { id, label: r.step.label, kind: r.step.type, active: false, grouped: false, dim: false, tip: `${r.step.label || 'Untitled step'} was removed`, clips: 0, hands: 0, change: 'removed' } satisfies StepData,
+      })
+    }
+  }
   const type = settings.edgeStyle === 'bezier' ? 'default' : settings.edgeStyle
   const edges: Edge[] = file.edges.map((e) => {
     const a = L.at.get(e.source)
     const b = L.at.get(e.target)
     const s = a && b ? sides(a, b) : { from: 'r' as const, to: 'l' as const }
+    const ch = changes?.index.links.get(e.id)
     return {
       id: e.id,
       source: e.source,
@@ -203,10 +245,45 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
       type,
       selected: selection?.kind === 'link' && selection.id === e.id,
       interactionWidth: 28,
+      className: ch ? `diff-edge diff-${ch.kind}` : undefined,
       markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18 },
     }
   })
-  return { L, nodes: [...lanes, ...steps], edges }
+  // links that were removed, between steps that are still there or were removed too
+  const pos = new Map<string, { x: number; y: number }>([...L.at, ...ghosts.map((g): [string, { x: number; y: number }] => [g.id, g.position])])
+  for (const r of changes?.index.removedLinks ?? []) {
+    const source = file.nodes.some((n) => n.id === r.link.source) ? r.link.source : ghostOf.get(r.link.source)
+    const target = file.nodes.some((n) => n.id === r.link.target) ? r.link.target : ghostOf.get(r.link.target)
+    if (!source || !target) continue
+    const a = pos.get(source)
+    const b = pos.get(target)
+    const s = a && b ? sides(a, b) : { from: 'r' as const, to: 'l' as const }
+    edges.push({
+      id: `ghost:${r.id}`,
+      source,
+      target,
+      sourceHandle: s.from,
+      targetHandle: s.to,
+      label: r.link.label ?? r.link.condition,
+      type,
+      selectable: false,
+      focusable: false,
+      interactionWidth: 0,
+      className: 'diff-edge diff-removed',
+      markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18 },
+    })
+  }
+  return { L, nodes: [...lanes, ...ghosts, ...steps], edges }
+}
+
+/** "name, lane and who is Responsible": what about a step changed, in a few words. */
+function changedWords(c: { fields: { field: string }[]; raci: unknown[]; items: { list: string }[] }): string {
+  const words = new Set<string>()
+  for (const f of c.fields) words.add(f.field === 'label' ? 'name' : f.field === 'sla' ? 'time limit' : f.field)
+  if (c.raci.length) words.add('who is involved')
+  for (const i of c.items) words.add(i.list === 'attachments' ? 'links and files' : i.list === 'handoffs' ? 'hand-offs' : i.list === 'access' ? 'who may edit or read' : 'the process it stands for')
+  const list = [...words]
+  return list.length ? list.length === 1 ? list[0] : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : 'other details'
 }
 
 const MINIMAP_COLOR: Record<string, string> = { start: '#2f9e6a', end: '#8a6d3b', decision: '#c58b1a', task: '#6b8caf', document: '#8a6bb0', process: '#2f8f8f' }
@@ -220,7 +297,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
   const graph = useMemo(
     () => flowGraph(props, dropLane),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [file, props.selection, props.group, props.issues, props.roleNames, props.processNames, props.focusRoles, settings.edgeStyle, settings.nodeDetail, dropLane],
+    [file, props.selection, props.group, props.issues, props.roleNames, props.processNames, props.focusRoles, props.changes, settings.edgeStyle, settings.nodeDetail, dropLane],
   )
   const [nodes, setNodes, onNodesChange] = useNodesState(graph.nodes)
   useEffect(() => {
@@ -290,7 +367,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
   const changes = (list: NodeChange[]) => {
     onNodesChange(list)
     for (const c of list) {
-      if (c.type !== 'select' || c.id.startsWith('lane:')) continue
+      if (c.type !== 'select' || c.id.startsWith('lane:') || c.id.startsWith('ghost:')) continue
       if (drawing.current) drawing.current[c.id] = c.selected
       else if (c.selected && !modifier.current) props.onSelect({ kind: 'step', id: c.id })
     }
@@ -347,6 +424,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
           }}
           onEdgeContextMenu={(e, edge) => {
             e.preventDefault()
+            if (edge.id.startsWith('ghost:')) return
             props.onContext({ kind: 'link', id: edge.id }, { x: e.clientX, y: e.clientY })
           }}
           onPaneContextMenu={(e) => {
@@ -354,8 +432,8 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
             const at = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY })
             props.onContext({ kind: 'pane', at: { x: at.x - NODE_W / 2, y: at.y - NODE_H / 2 } }, { x: e.clientX, y: e.clientY })
           }}
-          onEdgeClick={(_, e) => props.onSelect({ kind: 'link', id: e.id })}
-          onEdgeDoubleClick={(_, e) => props.onEditRequest({ kind: 'link', id: e.id })}
+          onEdgeClick={(_, e) => !e.id.startsWith('ghost:') && props.onSelect({ kind: 'link', id: e.id })}
+          onEdgeDoubleClick={(_, e) => !e.id.startsWith('ghost:') && props.onEditRequest({ kind: 'link', id: e.id })}
           onPaneClick={() => props.onSelect(null)}
           onNodeDrag={(_, n) => {
             const band = bandAt(graph.L, n.position.y + NODE_H / 2)

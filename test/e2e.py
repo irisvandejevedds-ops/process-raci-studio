@@ -957,6 +957,8 @@ class FakeGitHub:
 
     def __init__(self, token="good-token"):
         self.token, self.files, self.log, self.n, self.can_push = token, {}, [], 0, True
+        # what a branch has where it differs from the files above: {"main": {"a.raci-history.json": "..."}}
+        self.by_ref = {}
 
     def sha(self):
         self.n += 1
@@ -973,7 +975,7 @@ class FakeGitHub:
                       headers={"access-control-allow-origin": "*", "access-control-expose-headers": "x-ratelimit-remaining"})
 
     def handle(self, route, request):
-        from urllib.parse import unquote, urlparse
+        from urllib.parse import parse_qs, unquote, urlparse
         if request.method == "OPTIONS":
             return route.fulfill(status=204, headers={"access-control-allow-origin": "*", "access-control-allow-methods": "GET,PUT,DELETE,OPTIONS",
                                                       "access-control-allow-headers": "authorization,content-type,accept,x-github-api-version"})
@@ -999,6 +1001,10 @@ class FakeGitHub:
             file = tail[len("/contents/"):]
             cur = self.files.get(file)
             if request.method == "GET":
+                ref = parse_qs(urlparse(request.url).query).get("ref", [""])[0]
+                if file in self.by_ref.get(ref, {}):
+                    text = self.by_ref[ref][file]
+                    return self._send(route, 200, {"type": "file", "encoding": "base64", "content": base64.b64encode(text.encode()).decode(), "sha": f"{ref}-{abs(hash(text)) % 10**8}", "size": len(text)})
                 if not cur:
                     return self._send(route, 404, {"message": "Not Found"})
                 return self._send(route, 200, {"type": "file", "encoding": "base64", "content": base64.b64encode(cur[0].encode()).decode(), "sha": cur[1], "size": len(cur[0])})
@@ -2096,6 +2102,310 @@ def overview(app):
     app.key("Escape")
     app.pg.wait_for_timeout(200)
     check("no console errors", not app.errors, app.errors[:3])
+
+
+def hist(app, path="invoice-approval.raci-history.json"):
+    """The version history file kept beside a process in this browser, as data (or None)."""
+    text = app.stored(path)
+    return json.loads(text) if text else None
+
+
+def publish_now(app, note="", expect=None):
+    """Press Publish in the Versions tab and answer the question."""
+    app.tab("Versions")
+    app.pg.get_by_role("button", name=re.compile(r"^Publish v\d+")).click()
+    app.pg.wait_for_timeout(250)
+    d = app.dialog()
+    if note:
+        d.get_by_label("What changed? (optional)").fill(note)
+    d.get_by_role("button", name="Publish", exact=True).click()
+    app.pg.wait_for_timeout(700)
+    app.settle(300)
+
+
+def rename(app, step, label):
+    app.pick(step)
+    app.pg.locator("#f-label").fill(label)
+    app.pg.locator("#f-label").blur()
+    app.settle()
+
+
+@section
+def versions(app):
+    """Versions in this browser: the number and its state, publishing, red and green changes, the change log, notes, and keeping two."""
+    app.open()
+    chip = app.pg.locator('[data-testid="version-chip"]')
+    chip.wait_for()
+    check("a process that was never published is version 1 in progress", chip.inner_text().strip() == "v1 · WIP" and "wip" in chip.get_attribute("class"), chip.inner_text())
+    app.tab("Versions")
+    check("the Versions tab says so, and nothing is in the log but the work in progress", app.pg.locator('[data-testid="version-label"]').inner_text().strip() == "v1 · WIP" and app.pg.locator(".log-entry").count() == 1, app.pg.locator(".log").inner_text())
+    check("this browser says it keeps two versions", "newest 2 versions" in app.pg.locator(".versions").inner_text(), app.pg.locator(".versions").inner_text()[:300])
+    app.pg.screenshot(path=str(SHOTS / "versions-1-wip.png"))
+
+    # changes with nothing published: nothing is marked, and it says why
+    app.pg.get_by_role("button", name="Changes", exact=True).click()
+    app.pg.wait_for_timeout(250)
+    check("with nothing published there is nothing to compare with, and nothing is marked", app.pg.locator(".step.diff").count() == 0 and "nothing to compare with" in app.pg.locator(".changes-bar.on-canvas").inner_text())
+    app.pg.get_by_role("button", name="Changes", exact=True).click()
+
+    # publish the first version
+    publish_now(app, "First release")
+    check("publishing makes it version 1, published, in green", chip.inner_text().strip() == "v1" and "published" in chip.get_attribute("class"), (chip.inner_text(), chip.get_attribute("class")))
+    check("a toast says what happened", any("Published version 1" in t for t in app.toast()), app.toast())
+    h = hist(app)
+    check("the history is a file beside the process, holding a full copy", h and [v["n"] for v in h["versions"]] == [1] and h["versions"][0]["note"] == "First release" and len(h["versions"][0]["doc"]["nodes"]) == 6, h and list(h))
+    check("the history file is not listed as a process", app.pg.locator(".explorer .file-name", has_text="history").count() == 0)
+    check("Publish is off while nothing has changed", app.pg.get_by_role("button", name=re.compile(r"^Publish v\d+")).is_disabled())
+
+    # an edit makes it work in progress again
+    rename(app, "check", "Check the invoice")
+    check("an edit makes it version 2 in progress, in red", chip.inner_text().strip() == "v2 · WIP" and "wip" in chip.get_attribute("class"), chip.inner_text())
+    check("the process on disk still differs from version 1 only by that edit", hist(app)["versions"][0]["doc"]["nodes"][1]["label"] == "Check invoice")
+
+    # show the changes: red
+    app.pg.get_by_role("button", name="Changes", exact=True).click()
+    app.pg.wait_for_timeout(300)
+    check("the changed step is marked in the work-in-progress colour", app.node("check").locator(".step.diff-changed").count() == 1 and app.pg.locator(".canvas-wrap").get_attribute("data-tone") == "wip")
+    check("the mark says it is edited, in words", app.node("check").locator(".diff-badge").inner_text().strip().lower() == "edited")
+    check("steps that did not change are not marked", app.pg.locator(".step.diff").count() == 1, app.pg.locator(".step.diff").count())
+    red = app.pg.evaluate("getComputedStyle(document.querySelector('.step.diff-changed')).outlineColor")
+    check("it is red", re.match(r"rgb\((19\d|2\d\d), \d+, \d+\)", red) is not None, red)
+    app.tab("RACI")
+    check("the RACI table marks the row too", app.pg.locator('tr[data-row="check"].diff-changed').count() == 1)
+    app.pg.screenshot(path=str(SHOTS / "versions-2-red.png"))
+
+    # add and delete: a new step, and a ghost where the removed one was
+    app.menu("Add a step", "^Task")
+    app.pg.keyboard.type("Archive")
+    app.key("Enter")
+    app.pick("terms")
+    app.key("Delete")
+    app.pg.wait_for_timeout(300)
+    check("a new step is marked as new", app.pg.locator(".step.diff-added").count() == 1 and app.pg.locator(".step.diff-added .diff-badge").inner_text().strip().lower() == "new")
+    check("a removed step is drawn faintly where it was", app.pg.locator(".react-flow__node-ghost .step.diff-removed").count() == 1 and "Review terms" in app.pg.locator(".react-flow__node-ghost").inner_text())
+    check("the removed step cannot be selected or dragged", app.pg.locator(".react-flow__node-ghost.draggable, .react-flow__node-ghost.selectable").count() == 0)
+    check("removed links are drawn too", app.pg.locator(".react-flow__edge.diff-removed").count() >= 1, app.pg.locator(".react-flow__edge.diff-removed").count())
+    check("and new links are marked", app.pg.locator(".react-flow__edge.diff-added").count() >= 1)
+    app.tab("RACI")
+    check("the RACI table lists the removed step struck through", app.pg.locator("tr.diff-removed").count() == 1 and "Review terms" in app.pg.locator("tr.diff-removed").inner_text())
+    app.pg.screenshot(path=str(SHOTS / "versions-3-changes.png"))
+
+    # the log
+    app.tab("Versions")
+    entry = app.pg.locator('.log-entry[data-version="draft"]')
+    lines = entry.locator(".line").all_inner_texts()
+    check("the log lists the work in progress line by line", any("Check the invoice" in t and "name changed" in t for t in lines) and any("Review terms" in t and "removed" in t for t in lines) and any("Archive" in t and "added" in t for t in lines), lines)
+    check("the log says how much changed", "1 step added, 1 step removed, 1 changed" in entry.locator(".summary").inner_text(), entry.locator(".summary").inner_text())
+    app.pg.screenshot(path=str(SHOTS / "versions-4-log.png"))
+
+    # a note on a line of the work in progress
+    line = entry.locator('.line[data-line="step:check:label"]')
+    line.get_by_role("button", name=re.compile(r"^Add a note")).click()
+    line.get_by_label(re.compile(r"^Note on")).fill("Matches the audit wording")
+    line.get_by_role("button", name="Save note").click()
+    app.pg.wait_for_timeout(500)
+    check("a note shows under its line", "Matches the audit wording" in line.inner_text())
+    h = hist(app)
+    check("the note is kept in the history file as a note on the work in progress", h and h.get("draftNotes", {}).get("step:check:label") == "Matches the audit wording", h and h.get("draftNotes"))
+
+    # publish version 2: the note moves into it
+    publish_now(app, "Renamed and trimmed")
+    check("publishing again makes version 2, in green", chip.inner_text().strip() == "v2" and "published" in chip.get_attribute("class"), chip.inner_text())
+    h = hist(app)
+    check("the note moved from the draft into version 2", h and "draftNotes" not in h and h["versions"][1].get("notes", {}).get("step:check:label") == "Matches the audit wording", h and (h.get("draftNotes"), h["versions"][1].get("notes")))
+    check("the changes now show in green, against version 1", app.pg.locator(".canvas-wrap").get_attribute("data-tone") == "published" and app.pg.locator(".step.diff-changed").count() == 1 and "v1" in app.pg.locator(".changes-bar.on-canvas").inner_text())
+    green = app.pg.evaluate("getComputedStyle(document.querySelector('.step.diff-changed')).outlineColor")
+    check("it is green", re.match(r"rgb\(\d+, (1[3-9]\d|2\d\d), \d+\)", green) is not None and green != red, green)
+    app.pg.screenshot(path=str(SHOTS / "versions-5-green.png"))
+    app.tab("Versions")
+    check("the log lists version 2 and version 1, newest first", app.pg.locator(".log-entry").evaluate_all("els => els.map(e => e.dataset.version)") == ["2", "1"])
+    v2 = app.pg.locator('.log-entry[data-version="2"]')
+    check("version 2 shows what it was for and its note", "Renamed and trimmed" in v2.inner_text() and "Matches the audit wording" in v2.inner_text(), v2.inner_text()[:300])
+    check("version 1 is one line: created", "Created with 6 steps" in app.pg.locator('.log-entry[data-version="1"]').text_content(), app.pg.locator('.log-entry[data-version="1"]').text_content())
+
+    # it all survives a reload
+    app.reload()
+    app.pg.locator('[data-testid="version-chip"]').wait_for()
+    check("after a reload it is still version 2, published", app.pg.locator('[data-testid="version-chip"]').inner_text().strip() == "v2")
+
+    # this browser keeps two
+    rename(app, "check", "Check it")
+    publish_now(app, "Third")
+    rename(app, "check", "Check it again")
+    publish_now(app, "Fourth")
+    h = hist(app)
+    check("this browser keeps only the newest two versions", h and [v["n"] for v in h["versions"]] == [3, 4], h and [v["n"] for v in h["versions"]])
+    app.tab("Versions")
+    log = app.pg.locator(".log-entry").evaluate_all("els => els.map(e => e.dataset.version)")
+    check("the log shows those two, and says the oldest has nothing before it", log == ["4", "3"] and "not kept" in app.pg.locator('.log-entry[data-version="3"]').text_content(), (log, app.pg.locator('.log-entry[data-version="3"]').text_content()))
+
+    # compare with an older version, and use one as the draft
+    rename(app, "check", "Check it a fifth time")
+    app.tab("Versions")
+    sel = app.pg.get_by_label("Compare with")
+    sel.select_option("3")
+    app.pg.wait_for_timeout(300)
+    check("comparing with version 3 says so", "v3" in app.pg.locator(".changes-bar.on-canvas").inner_text(), app.pg.locator(".changes-bar.on-canvas").inner_text())
+    app.pg.locator('.log-entry[data-version="3"] summary').click()
+    app.pg.locator('.log-entry[data-version="3"]').get_by_role("button", name="Use as the draft").click()
+    app.pg.wait_for_timeout(400)
+    check("using a version as the draft makes the process look like it", "Check it" == app.step(app.doc(), "check")["label"], app.step(app.doc(), "check")["label"])
+    check("a toast offers undo", any("Undo" in t for t in app.toast()), app.toast())
+    app.pg.locator(".toast").get_by_role("button", name="Undo").click()
+    app.pg.wait_for_timeout(300)
+    check("undo brings the work back", app.step(app.doc(), "check")["label"] == "Check it a fifth time")
+    check("no console errors", not app.errors, app.errors)
+
+
+@section
+def versionsfolder(app):
+    """Versions in a folder on the computer: every version is kept beside the process, rename and delete carry it, and the git branch decides red or green."""
+    app.open()
+    app.pg.evaluate(OPFS_RESET)
+    app.pg.evaluate(OPFS_WRITE, ["existing.raci.json", tiny("existing", "Existing process")])
+    app.key("b")
+    app.pg.get_by_role("button", name="Change where processes are kept").click()
+    app.pg.get_by_role("menuitem", name="A folder on this computer…").click()
+    app.pg.wait_for_timeout(700)
+    app.pg.locator(".explorer .file", has_text="existing").locator(".file-main").click()
+    app.pg.wait_for_selector('.react-flow__node-step[data-id="t1"]')
+    chip = app.pg.locator('[data-testid="version-chip"]')
+    chip.wait_for()
+    check("a process in a folder starts as version 1 in progress", chip.inner_text().strip() == "v1 · WIP")
+    on_disk = lambda p="existing.raci-history.json": json.loads(app.pg.evaluate(OPFS_READ, p) or "null")
+
+    for i in range(1, 5):
+        if i > 1:
+            rename(app, "t1", f"Do the thing, take {i}")
+        publish_now(app, f"Release {i}")
+    h = on_disk()
+    check("a folder keeps every version, in a file beside the process", h and [v["n"] for v in h["versions"]] == [1, 2, 3, 4] and h["process"] == "existing", h and [v["n"] for v in h["versions"]])
+    check("each version is a full copy, with what it was for", h["versions"][0]["doc"]["nodes"][1]["label"] == "Do the thing" and h["versions"][3]["doc"]["nodes"][1]["label"] == "Do the thing, take 4" and h["versions"][2]["note"] == "Release 3")
+    check("the chip says version 4, published", chip.inner_text().strip() == "v4" and "published" in chip.get_attribute("class"), chip.inner_text())
+    app.tab("Versions")
+    check("a folder does not say it keeps only two", "newest 2 versions" not in app.pg.locator(".versions").inner_text())
+    check("the log lists all four versions", app.pg.locator(".log-entry").count() == 4, app.pg.locator(".log-entry").count())
+    check("the history file is not listed with the processes", app.pg.locator(".explorer .file-name").all_inner_texts() == ["existing"], app.pg.locator(".explorer .file-name").all_inner_texts())
+
+    # rename and delete carry the history
+    app.pg.get_by_role("button", name="Actions for existing").click()
+    app.pg.get_by_role("menuitem", name="Rename…").click()
+    app.pg.wait_for_timeout(250)
+    app.dialog().locator("input").fill("renamed")
+    app.dialog().get_by_role("button", name="Rename").click()
+    app.pg.wait_for_timeout(700)
+    check("renaming the process renames its history", on_disk("renamed.raci-history.json") and on_disk("existing.raci-history.json") is None and len(on_disk("renamed.raci-history.json")["versions"]) == 4)
+    check("and the versions are still there", chip.inner_text().strip() == "v4", chip.inner_text())
+
+    # the git branch decides red or green
+    app.pg.evaluate(OPFS_WRITE, [".git/HEAD", "ref: refs/heads/feature/x\n"])
+    app.pg.evaluate(OPFS_WRITE, [".git/refs/remotes/origin/HEAD", "ref: refs/remotes/origin/main\n"])
+    app.pg.evaluate("window.dispatchEvent(new Event('focus'))")
+    app.pg.wait_for_timeout(500)
+    check("on another git branch the same version is work in progress, in red", chip.inner_text().strip() == "v4 · WIP" and "wip" in chip.get_attribute("class"), chip.inner_text())
+    check("the panel names the branch", "feature/x" in app.pg.locator(".versions .ver-note").first.inner_text(), app.pg.locator(".versions").inner_text()[:300])
+    app.pg.get_by_role("button", name="Changes", exact=True).click()
+    app.pg.wait_for_timeout(300)
+    check("its changes are shown in red against the version before", app.pg.locator(".canvas-wrap").get_attribute("data-tone") == "wip" and "v3" in app.pg.locator(".changes-bar.on-canvas").inner_text(), app.pg.locator(".changes-bar.on-canvas").inner_text())
+    app.pg.screenshot(path=str(SHOTS / "versions-folder-branch.png"))
+    app.pg.evaluate(OPFS_WRITE, [".git/HEAD", "ref: refs/heads/main\n"])
+    app.pg.evaluate("window.dispatchEvent(new Event('focus'))")
+    app.pg.wait_for_timeout(500)
+    check("back on main it is published again, in green", chip.inner_text().strip() == "v4" and app.pg.locator(".canvas-wrap").get_attribute("data-tone") == "published", chip.inner_text())
+
+    app.pg.get_by_role("button", name="Actions for renamed").click()
+    app.pg.get_by_role("menuitem", name="Delete…").click()
+    app.pg.wait_for_timeout(250)
+    check("deleting says the version history goes too", "version history" in app.dialog().inner_text(), app.dialog().inner_text())
+    app.dialog().get_by_role("button", name="Delete", exact=True).click()
+    app.pg.wait_for_timeout(600)
+    check("the history is deleted with the process", app.pg.evaluate(OPFS_READ, "renamed.raci.json") is None and app.pg.evaluate(OPFS_READ, "renamed.raci-history.json") is None)
+    check("no console errors", not app.errors, app.errors)
+
+
+versionsfolder.app_kwargs = dict(init=OPFS_INIT)
+
+
+def connect_github(app, branch=""):
+    app.key("b") if not app.pg.locator(".explorer").count() else None
+    app.pg.get_by_role("button", name="Change where processes are kept").click()
+    app.pg.get_by_role("menuitem", name="A GitHub repository…").click()
+    app.pg.wait_for_timeout(250)
+    app.pg.locator("#f-gh-repo").fill("acme/ops")
+    app.pg.locator("#f-gh-token").fill("good-token")
+    app.pg.locator("#f-gh-branch").fill(branch)
+    app.dialog().get_by_role("button", name="Connect").click()
+    app.pg.wait_for_timeout(700)
+
+
+@section
+def versionsgithub(app):
+    """Versions on GitHub: history committed beside the process; on a branch other than main it stays work in progress until merged."""
+    fake = FakeGitHub()
+    fake.add("a-process.raci.json", tiny("a", "Process A", "Step of A"))
+    app.pg.route("https://api.github.com/**", fake.handle)
+    app.open()
+    connect_github(app)
+    app.pg.locator(".explorer .file", has_text="a-process").locator(".file-main").click()
+    app.pg.wait_for_selector('.react-flow__node-step[data-id="t1"]')
+    chip = app.pg.locator('[data-testid="version-chip"]')
+    chip.wait_for()
+    check("a process on GitHub starts as version 1 in progress", chip.inner_text().strip() == "v1 · WIP")
+
+    # publish on the default branch: nothing to commit but the history
+    before = len(fake.puts())
+    publish_now(app, "Go live")
+    puts = fake.puts()[before:]
+    check("publishing commits the history beside the process, on main", len(puts) == 1 and puts[0]["branch"] == "main" and puts[0]["message"].startswith("Publish v1: Go live"), puts)
+    hist_text = fake.files.get("a-process.raci-history.json", [""])[0]
+    check("the history file in the repository holds version 1", hist_text and [v["n"] for v in json.loads(hist_text)["versions"]] == [1], hist_text[:200])
+    check("on main it is published, in green", chip.inner_text().strip() == "v1" and "published" in chip.get_attribute("class"), chip.inner_text())
+    check("GitHub does not say it keeps only two", "newest 2 versions" not in app.pg.locator(".versions").inner_text())
+
+    # an edit, then publish: the process is committed first, then the history
+    app.pick("t1")
+    app.pg.locator("#f-label").fill("Step of A, revised")
+    app.pg.locator("#f-label").blur()
+    before = len(fake.puts())
+    publish_now(app, "Revised")
+    puts = fake.puts()[before:]
+    check("publishing an edited process commits the process, then its history", [p["message"].split(":")[0] for p in puts] == ["Publish v2", "Publish v2"] and puts[0]["sha"] and "Step of A, revised" in base64.b64decode(puts[0]["content"]).decode(), [p["message"] for p in puts])
+    check("it is version 2, published", chip.inner_text().strip() == "v2" and "published" in chip.get_attribute("class"), chip.inner_text())
+    check("the repository holds both versions", [v["n"] for v in json.loads(fake.files["a-process.raci-history.json"][0])["versions"]] == [1, 2])
+
+    # a side branch: what main has is frozen, and the same files are the branch
+    fake.by_ref["main"] = {k: v[0] for k, v in fake.files.items()}
+    connect_github(app, "dev")
+    check("the branch is shown", "dev" in app.pg.locator(".explorer-detail").inner_text(), app.pg.locator(".explorer-detail").inner_text())
+    app.pg.locator(".explorer .file", has_text="a-process").locator(".file-main").click()
+    app.pg.wait_for_selector('.react-flow__node-step[data-id="t1"]')
+    chip.wait_for()
+    check("on a branch that equals main it counts as published", chip.inner_text().strip() == "v2" and "published" in chip.get_attribute("class"), chip.inner_text())
+    app.pick("t1")
+    app.pg.locator("#f-label").fill("Step of A, on the branch")
+    app.pg.locator("#f-label").blur()
+    app.key("Control+s")
+    app.pg.wait_for_timeout(300)
+    app.dialog().get_by_role("button", name="Commit").click()
+    app.pg.wait_for_timeout(700)
+    check("a commit on the branch makes it work in progress, in red", chip.inner_text().strip() == "v3 · WIP" and "wip" in chip.get_attribute("class"), chip.inner_text())
+    app.tab("Versions")
+    note = app.pg.locator(".versions .ver-note").first.inner_text()
+    check("the panel says the branch is not main, and offers the merge on GitHub", "dev" in note and app.pg.locator('.versions a[href*="compare/main...dev"]').count() == 1, note)
+    app.pg.get_by_role("button", name="Changes", exact=True).click()
+    app.pg.wait_for_timeout(300)
+    check("its changes are red, against what main has", app.pg.locator(".canvas-wrap").get_attribute("data-tone") == "wip" and "v2" in app.pg.locator(".changes-bar.on-canvas").inner_text(), app.pg.locator(".changes-bar.on-canvas").inner_text())
+    before = len(fake.puts())
+    publish_now(app, "On the branch")
+    puts = fake.puts()[before:]
+    check("publishing on the branch writes the history to the branch, not to main", puts and all(p["branch"] == "dev" for p in puts), puts)
+    check("and it stays work in progress until the branch is merged", chip.inner_text().strip() == "v3 · WIP" and "wip" in chip.get_attribute("class") and any("merged" in t for t in app.toast()), (chip.inner_text(), app.toast()))
+    app.tab("Versions")
+    check("the version is marked as being on this branch only", "on this branch only" in app.pg.locator('.log-entry[data-version="3"]').text_content(), app.pg.locator(".log").inner_text()[:300])
+    app.pg.screenshot(path=str(SHOTS / "versions-github-branch.png"))
+    # looking for a history file that does not exist yet is a 404 the browser logs; that is the only noise allowed
+    other = [e for e in app.errors if "404" not in e]
+    check("no console errors (apart from the 404 for a file that does not exist yet)", not other, other)
 
 
 @section

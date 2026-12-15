@@ -6,6 +6,17 @@ export type ChangeKind = 'added' | 'removed' | 'changed'
 
 export interface FieldChange { field: string; from?: string; to?: string }
 export interface RaciChange { role: string; letter: Letter; kind: 'added' | 'removed' }
+/** A change to a list on a step: its files and links, its hand-offs, who may edit or read a document, the process it stands for. */
+export interface ItemChange {
+  list: 'attachments' | 'handoffs' | 'access' | 'subprocess'
+  kind: ChangeKind
+  /** Stable within the step: the attachment id, the hand-off id, "editors:role", or "subprocess" */
+  id: string
+  /** Readable: “Policy file”, “AP Clerk can edit” */
+  text: string
+  from?: string
+  to?: string
+}
 
 export interface StepChange {
   id: string
@@ -14,6 +25,7 @@ export interface StepChange {
   step: Step
   fields: FieldChange[]
   raci: RaciChange[]
+  items: ItemChange[]
   /** Only its position changed (or its position changed as well) */
   moved: boolean
 }
@@ -58,7 +70,44 @@ function raciChanges(a: Step, b: Step): RaciChange[] {
 
 const STEP_FIELDS = ['label', 'type', 'lane', 'description', 'sla', 'notes']
 const LINK_FIELDS = ['source', 'target', 'label', 'condition']
-const NOT_REST = new Set(['id', 'position', 'raci', ...STEP_FIELDS])
+const NOT_REST = new Set(['id', 'position', 'raci', 'attachments', 'access', 'subprocess', 'handoffs', ...STEP_FIELDS])
+const refText = (r: { process: string; step?: string } | undefined) => (r ? `${r.process}${r.step ? ` · ${r.step}` : ''}` : undefined)
+
+function itemChanges(a: Step, b: Step, roleName: (id: string) => string): ItemChange[] {
+  const out: ItemChange[] = []
+  const was = new Map((a.attachments ?? []).map((x) => [x.id, x]))
+  const now = new Map((b.attachments ?? []).map((x) => [x.id, x]))
+  const place = (x: { title: string; url: string; platform?: string }) => `${x.title} (${x.url}${x.platform ? `, ${x.platform}` : ''})`
+  for (const [id, x] of now) {
+    const w = was.get(id)
+    if (!w) out.push({ list: 'attachments', kind: 'added', id, text: x.title || x.url, to: place(x) })
+    else if (w.title !== x.title || w.url !== x.url || (w.platform ?? '') !== (x.platform ?? '')) out.push({ list: 'attachments', kind: 'changed', id, text: x.title || x.url, from: place(w), to: place(x) })
+  }
+  for (const [id, w] of was) if (!now.has(id)) out.push({ list: 'attachments', kind: 'removed', id, text: w.title || w.url, from: place(w) })
+
+  const hWas = new Map((a.handoffs ?? []).map((x) => [x.id, x]))
+  const hNow = new Map((b.handoffs ?? []).map((x) => [x.id, x]))
+  const hand = (x: { process: string; step: string; label?: string }) => `${refText(x)}${x.label ? ` (${x.label})` : ''}`
+  for (const [id, x] of hNow) {
+    const w = hWas.get(id)
+    if (!w) out.push({ list: 'handoffs', kind: 'added', id, text: refText(x)!, to: hand(x) })
+    else if (w.process !== x.process || w.step !== x.step || (w.label ?? '') !== (x.label ?? '')) out.push({ list: 'handoffs', kind: 'changed', id, text: refText(x)!, from: hand(w), to: hand(x) })
+  }
+  for (const [id, w] of hWas) if (!hNow.has(id)) out.push({ list: 'handoffs', kind: 'removed', id, text: refText(w)!, from: hand(w) })
+
+  for (const [list, verb] of [['editors', 'can edit'], ['readers', 'can only read']] as const) {
+    const before = new Set(a.access?.[list] ?? [])
+    const after = new Set(b.access?.[list] ?? [])
+    for (const r of after) if (!before.has(r)) out.push({ list: 'access', kind: 'added', id: `${list}:${r}`, text: `${roleName(r)} ${verb}` })
+    for (const r of before) if (!after.has(r)) out.push({ list: 'access', kind: 'removed', id: `${list}:${r}`, text: `${roleName(r)} ${verb}` })
+  }
+
+  if (!same(a.subprocess, b.subprocess)) {
+    out.push({ list: 'subprocess', kind: !a.subprocess ? 'added' : !b.subprocess ? 'removed' : 'changed', id: 'subprocess', text: refText(b.subprocess ?? a.subprocess)!, from: refText(a.subprocess), to: refText(b.subprocess) })
+  }
+  return out
+}
+
 /** What is left of a step once the fields above are set aside: extra fields and metadata. */
 const rest = (s: Step) => Object.fromEntries(Object.entries(s).filter(([k]) => !NOT_REST.has(k)))
 
@@ -68,21 +117,24 @@ export function diffProcess(base: ProcessFile | undefined, current: ProcessFile)
   const info = base ? fieldsOf({ name: old.name, description: old.description }, { name: current.name, description: current.description }, ['name', 'description']) : []
 
   const steps: StepChange[] = []
+  const names = new Map([...old.roles, ...current.roles].map((r) => [r.id, r.name]))
+  const roleName = (id: string) => names.get(id) ?? id
   const oldSteps = new Map(old.nodes.map((n) => [n.id, n]))
   const nowSteps = new Map(current.nodes.map((n) => [n.id, n]))
   for (const n of current.nodes) {
     const was = oldSteps.get(n.id)
     if (!was) {
-      steps.push({ id: n.id, kind: 'added', step: n, fields: [], raci: [], moved: false })
+      steps.push({ id: n.id, kind: 'added', step: n, fields: [], raci: [], items: [], moved: false })
       continue
     }
     const fields = fieldsOf(was, n, STEP_FIELDS)
     const raci = raciChanges(was, n)
+    const items = itemChanges(was, n, roleName)
     const moved = !same(was.position, n.position)
     const other = !same(rest(was), rest(n))
-    if (fields.length || raci.length || moved || other) steps.push({ id: n.id, kind: 'changed', step: n, fields, raci, moved })
+    if (fields.length || raci.length || items.length || moved || other) steps.push({ id: n.id, kind: 'changed', step: n, fields, raci, items, moved })
   }
-  for (const n of old.nodes) if (!nowSteps.has(n.id)) steps.push({ id: n.id, kind: 'removed', step: n, fields: [], raci: [], moved: false })
+  for (const n of old.nodes) if (!nowSteps.has(n.id)) steps.push({ id: n.id, kind: 'removed', step: n, fields: [], raci: [], items: [], moved: false })
 
   const links: LinkChange[] = []
   const oldLinks = new Map(old.edges.map((e) => [e.id, e]))
@@ -127,12 +179,15 @@ export function diffProcess(base: ProcessFile | undefined, current: ProcessFile)
   for (const s of steps) {
     if (s.kind === 'added') counts.added++
     else if (s.kind === 'removed') counts.removed++
-    else if (s.fields.length || s.raci.length || !s.moved) counts.changed++
+    else if (s.fields.length || s.raci.length || s.items.length || !s.moved) counts.changed++
     if (s.kind === 'changed' && s.moved) counts.moved++
   }
-  const real = steps.some((s) => s.kind !== 'changed' || s.fields.length || s.raci.length || !s.moved) || !!info.length || !!links.length || !!lanes.length || !!roles.length
+  const real = steps.some((s) => s.kind !== 'changed' || s.fields.length || s.raci.length || s.items.length || !s.moved) || !!info.length || !!links.length || !!lanes.length || !!roles.length
   return { info, steps, links, lanes, roles, counts, same: !real }
 }
+
+/** True when a step really changed, not only moved on the canvas. */
+export const isRealChange = (s: StepChange): boolean => s.kind !== 'changed' || s.fields.length > 0 || s.raci.length > 0 || s.items.length > 0 || !s.moved
 
 /** A few words: "2 steps added, 1 changed, 3 links". */
 export function summarizeDiff(d: ProcessDiff): string {

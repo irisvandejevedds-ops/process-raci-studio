@@ -10,6 +10,7 @@ import {
 import { SettingsProvider, useSettings } from './settings'
 import { sampleFile } from './templates'
 import { statusText, useStudio } from './studio'
+import { useVersions } from './useVersions'
 import { byStep, validate, type Issue } from './validate'
 import { Canvas, type CanvasApi, type ContextTarget, type Selection } from './ui/Canvas'
 import { HelpDialog, InfoDialog, NewDialog, SettingsDialog } from './ui/Dialogs'
@@ -24,6 +25,7 @@ import { SetupDialog } from './ui/Setup'
 import { PeopleDialog } from './ui/People'
 import { Records } from './ui/Records'
 import { ViewAs } from './ui/ViewAs'
+import { ChangesBar, VersionsPanel } from './ui/Versions'
 import { MoveToGroupDialog } from './ui/Groups'
 import { OverviewDialog } from './ui/Overview'
 import { assignProcess, groupPath } from './workspace'
@@ -33,7 +35,7 @@ import type { SavedConnection } from './storage/github'
 import { supportsLocalFolders, recentFolders, type RecentFolder } from './storage/local'
 import { savedConnections } from './storage/github'
 
-type Tab = 'matrix' | 'records' | 'details' | 'problems' | 'json'
+type Tab = 'matrix' | 'records' | 'versions' | 'details' | 'problems' | 'json'
 type Dlg =
   | { kind: 'new'; folder?: string; group?: string }
   | { kind: 'move'; path: string }
@@ -58,7 +60,7 @@ const importable = (text: string) => {
   }
 }
 
-const TABS: [Tab, string][] = [['matrix', 'RACI'], ['records', 'Records'], ['details', 'Details'], ['problems', 'Problems'], ['json', 'JSON']]
+const TABS: [Tab, string][] = [['matrix', 'RACI'], ['records', 'Records'], ['versions', 'Versions'], ['details', 'Details'], ['problems', 'Problems'], ['json', 'JSON']]
 
 /** True while the person is typing in a field, so single-key shortcuts must stay out of the way. */
 const typing = (t: EventTarget | null) => {
@@ -90,6 +92,9 @@ function Shell() {
   const [dropping, setDropping] = useState(false)
   // the last steps copied or cut here, for Paste in this process or another one
   const [clip, setClip] = useState<StepClip | null>(null)
+  // show what changed since an earlier version, and which one (the one before, when none is named)
+  const [showChanges, setShowChanges] = useState(false)
+  const [compareN, setCompareN] = useState<number>()
   const closeMenu = useCallback(() => setMenu(null), [])
 
   const file = s.file
@@ -109,6 +114,10 @@ function Shell() {
   const panelOn = settings.panel
   const docKey = `${s.path ?? ''}|${file.id}`
   const selectedStep = selection?.kind === 'step' ? selection.id : undefined
+  const versions = useVersions({ adapter: s.adapter, path: s.path, open: s.open, file, readOnly: s.readOnly, ensureSaved: s.ensureSaved, wantLog: panelOn && tab === 'versions' })
+  const changes = useMemo(() => (showChanges && s.open && versions.ready ? versions.changes(compareN) : undefined), [showChanges, s.open, versions.ready, versions.changes, compareN])
+  // with nothing to compare with there is nothing to mark on the diagram
+  const marked = changes?.base ? changes : undefined
 
   // a different process: forget what was selected
   useEffect(() => {
@@ -117,6 +126,7 @@ function Shell() {
     // a person is the same person in every process; a role belongs to one
     setViewer((v) => (v?.kind === 'person' ? v : undefined))
     setTab((t) => (t === 'details' ? 'matrix' : t))
+    setCompareN(undefined)
   }, [docKey, s.open])
   // a pending "put the cursor in the name field" only applies to the thing it was asked for
   useEffect(() => {
@@ -412,6 +422,16 @@ function Shell() {
     canvas.current?.reveal(next)
   }
 
+  /** Makes the process look as it did in an earlier version. It is an ordinary edit: undo brings the work back. */
+  const restoreVersion = (n: number) => {
+    const doc = versions.restore(n)
+    if (!doc) return
+    s.edit(() => ({ ...structuredClone(doc), id: s.getFile().id }))
+    setSelection(null)
+    setGroup([])
+    kit.toast(`The process now looks as it did in version ${n}. Undo brings your work back; publish to keep it as a new version.`, 'info', { label: 'Undo', run: s.undo })
+  }
+
   const openSample = async () => {
     await s.adopt(sampleFile(), 'Invoice approval')
     setDialog(null)
@@ -445,6 +465,9 @@ function Shell() {
     { id: 'people', label: 'People and shared roles…', icon: 'person', words: 'team contact email phone icon workspace who fills role', run: () => setDialog({ kind: 'people' }) },
     { id: 'overview', label: 'All processes: roles, records and links…', icon: 'matrix', words: 'overview everything global role person who does what records register hand-offs cross process', run: () => openOverview() },
     { id: 'tab-records', label: 'Show the records', icon: 'file', disabled: !open, words: 'documents register where kept', run: () => showPanel('records') },
+    { id: 'tab-versions', label: 'Show the versions and the change log', icon: 'history', disabled: !open, words: 'history notes diff publish released', run: () => showPanel('versions') },
+    { id: 'publish', label: 'Publish this version…', icon: 'check', disabled: !open || !versions.canPublish, words: 'release version number record snapshot wip main', run: () => void versions.publish() },
+    { id: 'changes', label: showChanges ? 'Hide the changes since the previous version' : 'Show the changes since the previous version', icon: 'diff', disabled: !open, words: 'diff compare red green wip published', run: () => setShowChanges((on) => !on) },
     { id: 'lanes', label: 'Lanes…', icon: 'rows', disabled: !open, words: 'swimlanes departments', run: () => setDialog({ kind: 'setup', tab: 'lanes' }) },
     { id: 'info', label: 'About this process…', icon: 'file', disabled: !open, words: 'name description rename', run: () => setDialog({ kind: 'info' }) },
     { id: 'tab-matrix', label: 'Show the RACI table', icon: 'matrix', disabled: !open, run: () => showPanel('matrix') },
@@ -610,6 +633,8 @@ function Shell() {
         { label: 'Tidy the layout', icon: 'sparkles', disabled: !open, onSelect: doTidy },
         { label: 'Roles and lanes…', icon: 'users', disabled: !open, onSelect: () => setDialog({ kind: 'setup' }) },
         { label: 'People and shared roles…', icon: 'person', onSelect: () => setDialog({ kind: 'people' }) },
+        { label: showChanges ? 'Hide the changes' : 'Show the changes since the previous version', icon: 'diff', disabled: !open, onSelect: () => setShowChanges((on) => !on) },
+        { label: 'Versions and the change log', icon: 'history', disabled: !open, onSelect: () => showPanel('versions') },
         'sep',
       ]
   const moreItems: MenuItem[] = [
@@ -683,6 +708,7 @@ function Shell() {
             order={settings.matrixOrder}
             focusRoles={focusRoles}
             focusLabel={focusLabel}
+            changes={changes}
             onFocusRole={(id) => setViewer(id ? { kind: 'role', id } : undefined)}
             viewAs={viewAs}
             onPick={(id) => (setSelection({ kind: 'step', id }), canvas.current?.reveal(id))}
@@ -698,11 +724,26 @@ function Shell() {
             viewer={viewer}
             focusRoles={focusRoles}
             focusLabel={focusLabel}
+            changes={changes}
             viewAs={viewAs}
             selected={selectedStep}
             onPick={(id) => (setSelection({ kind: 'step', id }), canvas.current?.reveal(id))}
             onAddDocument={() => addAfter(undefined, 'document')}
             onClearViewer={() => setViewer(undefined)}
+          />
+        )}
+        {tab === 'versions' && (
+          <VersionsPanel
+            v={versions}
+            showChanges={showChanges}
+            onShowChanges={setShowChanges}
+            compareN={compareN}
+            onCompare={setCompareN}
+            onRestore={restoreVersion}
+            onPick={(id) => (setSelection({ kind: 'step', id }), canvas.current?.reveal(id))}
+            dirty={s.dirty}
+            readOnly={s.readOnly}
+            storeLabel={s.adapter?.label}
           />
         )}
         {tab === 'details' && group.length >= 2 && (
@@ -766,6 +807,16 @@ function Shell() {
                 <span className="status-dot" />
                 <span className="status-text">{status}</span>
               </button>
+              {versions.ready && (
+                <button
+                  className={`ver-chip ${versions.status.state === 'draft' ? 'wip' : 'published'}`}
+                  data-testid="version-chip"
+                  title={`${versions.status.state === 'draft' ? 'Work in progress' : 'Published'}${versions.branch ? ` on the branch ${versions.branch}` : ''}. Open the versions and the change log.`}
+                  onClick={() => showPanel('versions')}
+                >
+                  <span className="dot" />{versions.status.label}
+                </button>
+              )}
             </>
           ) : <span className="doc-title plain">Process RACI Studio</span>}
         </div>
@@ -776,17 +827,25 @@ function Shell() {
             <button className="icon-btn" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={!s.canRedo} onClick={s.redo}><Icon name="redo" /></button>
             <span className="sep" />
             <Menu label="Add a step" icon="plus" text="Add step" items={addItems} className="btn hide-narrow" caret />
-            <button className="btn hide-narrow" onClick={doTidy} title="Tidy: lay the diagram out again"><Icon name="sparkles" size={16} /><span className="lbl">Tidy</span></button>
+            <button className="btn hide-narrow lbl-2nd" onClick={doTidy} title="Tidy: lay the diagram out again"><Icon name="sparkles" size={16} /><span className="lbl">Tidy</span></button>
             <button className="icon-btn hide-narrow" aria-label="Fit the diagram in the window" title="Fit to window (F)" onClick={() => canvas.current?.fit()}><Icon name="fit" /></button>
+            <button
+              className={`btn hide-narrow changes-btn${showChanges ? ` on ${versions.status.state === 'draft' ? 'wip' : 'published'}` : ''}`}
+              aria-pressed={showChanges}
+              onClick={() => setShowChanges((on) => !on)}
+              title={showChanges ? 'Hide the changes' : 'Show what changed since the previous version: red while it is work in progress, green once published'}
+            >
+              <Icon name="diff" size={16} /><span className="lbl">Changes</span>
+            </button>
             <span className="sep hide-narrow" />
             <button className={`btn problems-btn${problemCount ? ' has' : ''}`} onClick={() => showPanel('problems')} title="Show problems">
               <Icon name={problemCount ? 'alert' : 'check'} size={16} /><span className="hide-narrow">{problemCount ? `${problemCount} to check` : 'All clear'}</span>
               <span className="show-narrow-inline">{problemCount || ''}</span>
             </button>
-            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'setup' })} title="Roles and lanes"><Icon name="users" size={16} /><span className="lbl">Roles and lanes</span></button>
-            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'people' })} title="People and shared roles"><Icon name="person" size={16} /><span className="lbl">People</span></button>
-            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'import' })} title="Import a table, a Mermaid diagram, a Visio drawing or a process file"><Icon name="upload" size={16} /><span className="lbl">Import</span></button>
-            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'export' })} title="Export a picture, a table, a board file or the process"><Icon name="download" size={16} /><span className="lbl">Export</span></button>
+            <button className="btn hide-narrow lbl-2nd" onClick={() => setDialog({ kind: 'setup' })} title="Roles and lanes"><Icon name="users" size={16} /><span className="lbl">Roles and lanes</span></button>
+            <button className="btn hide-narrow lbl-2nd" onClick={() => setDialog({ kind: 'people' })} title="People and shared roles"><Icon name="person" size={16} /><span className="lbl">People</span></button>
+            <button className="btn hide-narrow lbl-2nd" onClick={() => setDialog({ kind: 'import' })} title="Import a table, a Mermaid diagram, a Visio drawing or a process file"><Icon name="upload" size={16} /><span className="lbl">Import</span></button>
+            <button className="btn hide-narrow lbl-2nd" onClick={() => setDialog({ kind: 'export' })} title="Export a picture, a table, a board file or the process"><Icon name="download" size={16} /><span className="lbl">Export</span></button>
             <button className="btn primary" disabled={s.readOnly || (!s.dirty && !s.isNew)} onClick={() => void s.save()} title="Save (Ctrl+S)"><Icon name="save" size={16} /><span>{s.adapter?.autosave ? 'Save' : 'Commit'}</span></button>
           </>
         )}
@@ -820,7 +879,7 @@ function Shell() {
         <main className="work">
           {open ? (
             <>
-              <div className="canvas-wrap">
+              <div className="canvas-wrap" data-tone={changes?.tone}>
                 <Canvas
                   ref={canvas}
                   file={file}
@@ -831,6 +890,7 @@ function Shell() {
                   roleNames={roleNames}
                   processNames={processNames}
                   focusRoles={focusRoles}
+                  changes={marked}
                   settings={settings}
                   wide={wide}
                   onSelect={select}
@@ -844,6 +904,7 @@ function Shell() {
                   onAddAfter={(id) => addAfter(id)}
                   onEditRequest={(sel) => (setSelection(sel), showPanel('details'), askName(sel))}
                 />
+                {changes && <ChangesBar changes={changes} className="on-canvas" onHide={() => setShowChanges(false)} />}
                 {viewer && (
                   <div className="focus-chip" role="status">
                     Showing {focusLabel}

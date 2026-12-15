@@ -40,7 +40,7 @@ test('every preset is readable in light and dark', () => {
       const c = effectiveColors(look({ palette: p.id }), mode)
       assert.deepEqual(contrastNotes(c), [], `${p.name} ${mode}`)
       assert.ok(contrast(c.accent, inkOn(c.accent)) >= 4.5, `${p.name} ${mode} text on accent`)
-      for (const k of ['R', 'A', 'C', 'I', 'warn', 'ok']) assert.ok(contrast(c[k], c.surface) >= 3, `${p.name} ${mode} ${k}`)
+      for (const k of ['R', 'A', 'C', 'I', 'warn', 'ok', 'wip', 'published']) assert.ok(contrast(c[k], c.surface) >= 3, `${p.name} ${mode} ${k}`)
     }
   }
 })

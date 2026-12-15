@@ -39,6 +39,37 @@ export class LocalDirectoryAdapter implements StorageAdapter {
     return new LocalDirectoryAdapter(handle)
   }
 
+  /**
+   * The git branch this folder is on, when it is the top of a git clone, and the branch the clone treats as main.
+   * Read from the .git folder (HEAD and the remote's default); anything unreadable means "not known".
+   */
+  async gitBranch(): Promise<{ branch?: string; main?: string } | undefined> {
+    try {
+      const git = await this.root.getDirectoryHandle('.git')
+      const text = async (dir: DirHandle, ...path: string[]) => {
+        let d = dir
+        for (const part of path.slice(0, -1)) d = await d.getDirectoryHandle(part)
+        return (await (await d.getFileHandle(path[path.length - 1])).getFile()).text()
+      }
+      const head = /^ref:\s*refs\/heads\/(.+?)\s*$/m.exec(await text(git, 'HEAD').catch(() => ''))
+      const branch = head?.[1]
+      let main = /^ref:\s*refs\/remotes\/[^/]+\/(.+?)\s*$/m.exec(await text(git, 'refs', 'remotes', 'origin', 'HEAD').catch(() => ''))?.[1]
+      if (!main) {
+        const packed = await text(git, 'packed-refs').catch(() => '')
+        for (const name of ['main', 'master']) {
+          const loose = await text(git, 'refs', 'heads', name).then(() => true, () => false)
+          if (loose || new RegExp(`\\srefs/heads/${name}\\s*$`, 'm').test(packed)) {
+            main = name
+            break
+          }
+        }
+      }
+      return { branch, main }
+    } catch {
+      return undefined
+    }
+  }
+
   /** Makes sure the browser lets us read and write. Must be called from a click when permission has lapsed. */
   async ensurePermission(): Promise<void> {
     const h = this.root

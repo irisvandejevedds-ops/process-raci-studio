@@ -2,10 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { MemoryAdapter } from '../../src/storage/memory'
 import { GitHubAdapter, fromBase64, parseRepo, toBase64 } from '../../src/storage/github'
+import { LocalDirectoryAdapter, type DirHandle } from '../../src/storage/local'
 import { ConflictError, StorageError, normalizePath, type StorageAdapter } from '../../src/storage/types'
 
 /** A small stand-in for the parts of the GitHub REST API the adapter uses. */
-export function fakeGitHub(opts: { token?: string; branches?: string[]; forceBlob?: boolean; truncated?: boolean; files?: Record<string, string> } = {}) {
+export function fakeGitHub(opts: { token?: string; branches?: string[]; forceBlob?: boolean; truncated?: boolean; files?: Record<string, string>; /** what a branch has, where it differs from the files above */ byBranch?: Record<string, Record<string, string>> } = {}) {
   const token = opts.token ?? 'good'
   const branches = opts.branches ?? ['main', 'dev/x']
   const files = new Map<string, { content: string; sha: string }>()
@@ -41,7 +42,9 @@ export function fakeGitHub(opts: { token?: string; branches?: string[]; forceBlo
     b = rest.match(/^\/contents\/(.+)$/)
     if (b) {
       const path = decodeURIComponent(b[1])
-      const cur = files.get(path)
+      const ref = url.searchParams.get('ref')
+      const there = ref ? opts.byBranch?.[ref]?.[path] : undefined
+      const cur = method === 'GET' && there !== undefined ? { content: there, sha: `ref-${ref}-${path}` } : files.get(path)
       if (method === 'GET') {
         if (!cur) return json(404, { message: 'Not Found' })
         return json(200, opts.forceBlob ? { type: 'file', content: '', encoding: 'none', sha: cur.sha, size: cur.content.length } : { type: 'file', content: toBase64(cur.content).replace(/(.{60})/g, '$1\n'), encoding: 'base64', sha: cur.sha, size: cur.content.length })
@@ -169,4 +172,60 @@ test('base64 handles text of any size and script', () => {
 test('paths are normalised and cannot climb out', () => {
   assert.equal(normalizePath('/a//b/./c.raci.json'), 'a/b/c.raci.json')
   assert.throws(() => normalizePath('../x'), StorageError)
+})
+
+test('github adapter knows which branch is the default one', async () => {
+  const gh = fakeGitHub({ files: { 'a.raci-history.json': 'on dev' }, byBranch: { main: { 'a.raci-history.json': 'on main' } } })
+  const main = await GitHubAdapter.connect({ token: 'good', owner: 'acme', repo: 'procs', fetch: gh.fetch })
+  assert.equal(main.defaultBranch, 'main')
+  assert.equal(main.onDefaultBranch, true)
+  assert.equal(main.compareUrl(), undefined)
+  const dev = await GitHubAdapter.connect({ token: 'good', owner: 'acme', repo: 'procs', branch: 'dev/x', path: 'ops', fetch: gh.fetch })
+  assert.equal(dev.defaultBranch, 'main')
+  assert.equal(dev.onDefaultBranch, false)
+  assert.equal(dev.compareUrl(), 'https://github.com/acme/procs/compare/main...dev/x?expand=1')
+  assert.equal(dev.commitsUrl('a.raci.json'), 'https://github.com/acme/procs/commits/dev/x/ops/a.raci.json')
+})
+
+test('a file can be read as it is on another branch', async () => {
+  const gh = fakeGitHub({ files: { 'a.raci-history.json': 'on dev' }, byBranch: { main: { 'a.raci-history.json': 'on main' } } })
+  const dev = await GitHubAdapter.connect({ token: 'good', owner: 'acme', repo: 'procs', branch: 'dev/x', fetch: gh.fetch })
+  assert.equal((await dev.read('a.raci-history.json')).content, 'on dev')
+  assert.equal((await dev.readAt('a.raci-history.json', 'main')).content, 'on main')
+  await assert.rejects(dev.readAt('nothing.json', 'main'), (e) => e instanceof StorageError && e.code === 'notfound')
+  assert.ok(gh.log.some((l) => l.url.includes('ref=main')))
+})
+
+/** A folder tree held in memory: strings are files, objects are folders. */
+function fakeFolder(tree: Record<string, unknown>): DirHandle {
+  const missing = () => new DOMException('not there', 'NotFoundError')
+  return {
+    kind: 'directory',
+    name: 'repo',
+    async getDirectoryHandle(name: string) {
+      const t = tree[name]
+      if (!t || typeof t !== 'object') throw missing()
+      return fakeFolder(t as Record<string, unknown>)
+    },
+    async getFileHandle(name: string) {
+      const t = tree[name]
+      if (typeof t !== 'string') throw missing()
+      return { kind: 'file', name, async getFile() { return { text: async () => t, lastModified: 1, size: t.length } as unknown as File }, async createWritable() { throw new Error('read only') } }
+    },
+    async removeEntry() { throw new Error('read only') },
+    async *entries() { /* unused */ },
+  } as unknown as DirHandle
+}
+
+test('a folder that is a git clone says which branch it is on and which is main', async () => {
+  const git = (over: Record<string, unknown>) => new LocalDirectoryAdapter(fakeFolder({ '.git': over }))
+  assert.deepEqual(await git({ HEAD: 'ref: refs/heads/feature/x\n', refs: { remotes: { origin: { HEAD: 'ref: refs/remotes/origin/main\n' } } } }).gitBranch(), { branch: 'feature/x', main: 'main' })
+  assert.deepEqual(await git({ HEAD: 'ref: refs/heads/master\n', refs: { heads: { master: 'abc\n' } } }).gitBranch(), { branch: 'master', main: 'master' })
+  assert.deepEqual(await git({ HEAD: 'ref: refs/heads/dev\n', 'packed-refs': '# pack-refs\nabc123 refs/heads/main\ndef456 refs/heads/dev\n' }).gitBranch(), { branch: 'dev', main: 'main' })
+  assert.deepEqual(await git({ HEAD: '4f2a9c0d1e\n' }).gitBranch(), { branch: undefined, main: undefined }, 'a detached head has no branch')
+})
+
+test('a folder that is not a git clone says nothing about branches', async () => {
+  assert.equal(await new LocalDirectoryAdapter(fakeFolder({ 'a.raci.json': '{}' })).gitBranch(), undefined)
+  assert.equal(await new LocalDirectoryAdapter(fakeFolder({ '.git': 'gitdir: ../elsewhere' })).gitBranch(), undefined, 'a worktree has a .git file, not a folder')
 })

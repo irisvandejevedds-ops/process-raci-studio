@@ -35,6 +35,8 @@ const PATHS = {
   globe: `${ring(12, 12, 9)}M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18`,
   image: `M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 6${ring(8, 9, 1.2)}`,
   edit: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
+  diff: 'M12 3v8M8 7h8M8 17h8M5 21h14',
+  history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2',
   panel: 'M3 4h18v16H3zM15 4v16',
   sidebar: 'M3 4h18v16H3zM9 4v16',
   arrowUp: 'M12 19V5m-6 6 6-6 6 6',

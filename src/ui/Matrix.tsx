@@ -3,8 +3,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { LETTERS, flowOrder, hasRaci, lettersFor, nextLetters, setLetters, tally, toggleLetter, updateStep, type Letter, type ProcessFile } from '../model'
 import type { Issue } from '../validate'
 import { byStep } from '../validate'
+import { isRealChange } from '../diff'
+import type { Changes } from '../useVersions'
 import { takesPart } from '../views'
 import { Icon } from './icons'
+import { ChangesBar, DiffMark } from './Versions'
 
 export const LETTER_NAMES: Record<Letter, string> = { R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' }
 export const LETTER_ORDER: Letter[] = ['R', 'A', 'C', 'I']
@@ -18,6 +21,8 @@ export function Matrix(props: {
   focusRoles?: string[]
   /** Who is in view, for the note */
   focusLabel?: string
+  /** What changed since another version: new and edited steps are marked, letters added or removed are drawn, and removed steps are listed */
+  changes?: Changes
   /** A role clicked in the header: look through it, or stop */
   onFocusRole(id: string | undefined): void
   /** The control that changes who is in view */
@@ -27,6 +32,7 @@ export function Matrix(props: {
   onSetup(): void
 }) {
   const { file, selected, focusRoles } = props
+  const diff = props.changes?.base ? props.changes : undefined
   const focused = (id: string) => !!focusRoles?.includes(id)
   const [everyStep, setEveryStep] = useState(false)
   const problems = useMemo(() => byStep(props.issues), [props.issues])
@@ -92,7 +98,8 @@ export function Matrix(props: {
   }
 
   return (
-    <div className="matrix-wrap">
+    <div className="matrix-wrap" data-tone={props.changes?.tone}>
+      {props.changes && <ChangesBar changes={props.changes} />}
       <div className="matrix-tools">
         <label className="search">
           <Icon name="search" size={15} />
@@ -132,19 +139,25 @@ export function Matrix(props: {
             {rows.map((s, ri) => {
               const flagged = problems.get(s.id)
               const lane = file.lanes?.find((l) => l.id === s.lane)?.name
+              const stepChange = diff?.index.steps.get(s.id)
+              const mark = stepChange && isRealChange(stepChange) ? stepChange.kind : undefined
               return (
-                <tr key={s.id} data-row={s.id} className={s.id === selected ? 'sel' : ''}>
+                <tr key={s.id} data-row={s.id} className={`${s.id === selected ? 'sel' : ''}${mark ? ` diff-${mark}` : ''}`}>
                   <th scope="row">
                     <button className="step-name" onClick={() => props.onPick(s.id)}>
                       <span>{s.label || 'Untitled step'}</span>
                       {lane && <small>{lane}</small>}
                     </button>
+                    {mark && <DiffMark kind={mark} />}
                     {flagged && <span className="mark" title={flagged.join('. ')} aria-label={`Problems: ${flagged.join('. ')}`}><Icon name="alert" size={14} /></span>}
                   </th>
                   {file.roles.map((r, ci) => {
                     const letters = LETTER_ORDER.filter((l) => lettersFor(s, r.id).includes(l))
+                    const cell = diff?.index.cells.get(s.id)?.get(r.id)
+                    const added = new Set(cell?.filter((c) => c.kind === 'added').map((c) => c.letter))
+                    const gone = LETTER_ORDER.filter((l) => cell?.some((c) => c.kind === 'removed' && c.letter === l))
                     return (
-                      <td key={r.id} className={focused(r.id) ? 'focus' : ''}>
+                      <td key={r.id} className={`${focused(r.id) ? 'focus' : ''}${cell ? ' diff-cell' : ''}`}>
                         <button
                           className="cell"
                           data-cell
@@ -153,7 +166,8 @@ export function Matrix(props: {
                           aria-label={`${r.name} on ${s.label || 'Untitled step'}: ${letters.map((l) => LETTER_NAMES[l]).join(' and ') || 'nothing'}. Press to change, or type R, A, C or I.`}
                           onClick={() => change(s.id, r.id, nextLetters)}
                         >
-                          {letters.length ? letters.map((l) => <span className={`badge ${l}`} key={l}>{l}</span>) : <span className="none">·</span>}
+                          {letters.length || gone.length ? letters.map((l) => <span className={`badge ${l}${added.has(l) ? ' diff-letter' : ''}`} key={l} title={added.has(l) ? 'Added since the version compared with' : undefined}>{l}</span>) : <span className="none">·</span>}
+                          {gone.map((l) => <span className={`badge ${l} ghost`} key={`gone-${l}`} title="Removed since the version compared with" aria-label={`${LETTER_NAMES[l]} removed`}>{l}</span>)}
                         </button>
                       </td>
                     )
@@ -161,6 +175,19 @@ export function Matrix(props: {
                 </tr>
               )
             })}
+            {(diff?.index.removedSteps ?? []).filter((r) => hasRaci(r.step)).map((r) => (
+              <tr key={`removed-${r.id}`} className="diff-removed" data-row-removed={r.id}>
+                <th scope="row">
+                  <span className="step-name ghosted"><span>{r.step.label || 'Untitled step'}</span></span>
+                  <DiffMark kind="removed" />
+                </th>
+                {file.roles.map((ro) => (
+                  <td key={ro.id}>
+                    {LETTER_ORDER.filter((l) => lettersFor(r.step, ro.id).includes(l)).map((l) => <span className={`badge ${l} ghost`} key={l}>{l}</span>)}
+                  </td>
+                ))}
+              </tr>
+            ))}
             {!rows.length && (
               <tr><td className="none-found" colSpan={file.roles.length + 1}>{all.length ? 'No step matches.' : 'No steps that need a RACI yet. Add a task on the diagram.'}</td></tr>
             )}

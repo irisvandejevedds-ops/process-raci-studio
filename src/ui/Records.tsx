@@ -3,8 +3,11 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { platformLabel, safeHref, shortAddress } from '../attachments'
 import { csvText } from '../codecs/csv'
 import type { ProcessFile, Role, WorkspaceFile } from '../types'
+import { isRealChange, type ChangeKind } from '../diff'
+import type { Changes } from '../useVersions'
 import { RELATION_NAMES, recordRows, recordsTable, relations, searchRows, type RecordRow, type Viewer } from '../views'
 import { Icon } from './icons'
+import { ChangesBar, DiffMark } from './Versions'
 import { copyText, download, plural, useKit } from './kit'
 import { Avatar } from './People'
 
@@ -53,6 +56,8 @@ export function RecordsTable(props: {
   /** Marks the roles of whoever is in view, to say how they relate to each record */
   mine?: (r: Role) => boolean
   selected?: string
+  /** What happened to a record since the version being compared with, by row key */
+  marks?: Map<string, ChangeKind>
   onPick(row: RecordRow): void
 }) {
   const { rows, mine } = props
@@ -72,13 +77,19 @@ export function RecordsTable(props: {
         <tbody>
           {rows.map((r) => {
             const rel = mine ? relations(r, mine) : []
+            const mark = props.marks?.get(r.key)
             return (
-              <tr key={r.key} className={r.step.id === props.selected ? 'sel' : ''} data-record={r.key}>
+              <tr key={r.key} className={`${r.step.id === props.selected ? 'sel' : ''}${mark ? ` diff-${mark}` : ''}`} data-record={r.key}>
                 <th scope="row">
-                  <button className="step-name" onClick={() => props.onPick(r)} title={props.process ? 'Open this process' : 'Show this on the diagram'}>
-                    <span>{r.title}</span>
-                    {r.kind === 'link' && <small>on {r.step.label}</small>}
-                  </button>
+                  {mark === 'removed'
+                    ? <span className="step-name ghosted"><span>{r.title}</span></span>
+                    : (
+                      <button className="step-name" onClick={() => props.onPick(r)} title={props.process ? 'Open this process' : 'Show this on the diagram'}>
+                        <span>{r.title}</span>
+                        {r.kind === 'link' && <small>on {r.step.label}</small>}
+                      </button>
+                    )}
+                  {mark && <DiffMark kind={mark} />}
                   {rel.length > 0 && <span className="relations">{rel.map((x) => <span className={`tag rel-${x}`} key={x}>{RELATION_NAMES[x]}</span>)}</span>}
                 </th>
                 {props.process && <td><button className="link" onClick={() => props.process!.onOpen(r)}>{r.process.name}</button></td>}
@@ -104,6 +115,8 @@ export function Records(props: {
   focusRoles?: string[]
   focusLabel?: string
   viewAs?: ReactNode
+  /** What changed since another version: new and edited records are marked, and removed ones are listed */
+  changes?: Changes
   selected?: string
   onPick(stepId: string): void
   onAddDocument(): void
@@ -121,11 +134,30 @@ export function Records(props: {
     return searchRows(filtered, q)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [all, q, focusRoles, everything])
+  // records that were removed since the version being compared with, and a mark for each one that changed
+  const diff = props.changes?.base ? props.changes : undefined
+  const marks = useMemo(() => {
+    const m = new Map<string, ChangeKind>()
+    if (!diff) return m
+    for (const r of all) {
+      const c = diff.index.steps.get(r.step.id)
+      if (c && isRealChange(c) && c.kind !== 'removed') m.set(r.key, c.kind)
+    }
+    return m
+  }, [all, diff])
+  const ghosts = useMemo(() => {
+    if (!diff?.base || !diff.index.removedSteps.length) return []
+    const gone = new Set(diff.index.removedSteps.map((r) => r.id))
+    return searchRows(recordRows(diff.base.doc, ws, { links, path: props.path }).filter((r) => gone.has(r.step.id)), q)
+  }, [diff, ws, links, props.path, q])
+  const shown = useMemo(() => [...rows, ...ghosts], [rows, ghosts])
+  const allMarks = useMemo(() => new Map([...marks, ...ghosts.map((g): [string, ChangeKind] => [g.key, 'removed'])]), [marks, ghosts])
   const documents = all.filter((r) => r.kind === 'document').length
   const table = () => csvText(recordsTable(rows, { process: false }))
 
   return (
-    <div className="records">
+    <div className="records" data-tone={props.changes?.tone}>
+      {props.changes && <ChangesBar changes={props.changes} />}
       <div className="matrix-tools">
         <label className="search">
           <Icon name="search" size={15} />
@@ -154,8 +186,8 @@ export function Records(props: {
           <button className="link" onClick={props.onClearViewer}>Show everyone</button>
         </p>
       )}
-      {rows.length > 0 ? (
-        <RecordsTable rows={rows} mine={focusRoles ? mine : undefined} selected={props.selected} onPick={(r) => props.onPick(r.step.id)} />
+      {shown.length > 0 ? (
+        <RecordsTable rows={shown} marks={allMarks} mine={focusRoles ? mine : undefined} selected={props.selected} onPick={(r) => props.onPick(r.step.id)} />
       ) : (
         <div className="empty">
           {documents === 0 && !links ? (

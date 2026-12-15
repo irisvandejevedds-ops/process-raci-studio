@@ -56,7 +56,7 @@ export class GitHubAdapter implements StorageAdapter {
   private readonly base: string
   private readonly prefix: string
 
-  private constructor(private cfg: GitHubConfig, readonly branch: string) {
+  private constructor(private cfg: GitHubConfig, readonly branch: string, readonly defaultBranch: string = branch) {
     this.f = cfg.fetch ?? ((...a) => fetch(...a))
     this.base = cfg.apiBase ?? 'https://api.github.com'
     this.prefix = normalizePath(cfg.path ?? '')
@@ -66,14 +66,14 @@ export class GitHubAdapter implements StorageAdapter {
 
   /** Checks the token and repository, picks the branch, and returns a ready adapter. */
   static async connect(cfg: GitHubConfig): Promise<GitHubAdapter> {
-    const probe = new GitHubAdapter(cfg, cfg.branch ?? '')
+    const probe = new GitHubAdapter(cfg, cfg.branch ?? '', '')
     const repo = (await probe.api('GET', `/repos/${cfg.owner}/${cfg.repo}`)) as { default_branch: string; permissions?: { push?: boolean } }
     const branch = cfg.branch?.trim() || repo.default_branch
     if (cfg.branch?.trim()) await probe.api('GET', `/repos/${cfg.owner}/${cfg.repo}/branches/${encodePath(branch)}`).catch((e) => {
       if (e instanceof StorageError && e.code === 'notfound') throw new StorageError('notfound', `The branch "${branch}" was not found in ${cfg.owner}/${cfg.repo}.`)
       throw e
     })
-    const adapter = new GitHubAdapter(cfg, branch)
+    const adapter = new GitHubAdapter(cfg, branch, repo.default_branch)
     adapter.canPush = repo.permissions?.push !== false
     return adapter
   }
@@ -131,8 +131,32 @@ export class GitHubAdapter implements StorageAdapter {
       .sort(byPath)
   }
 
+  /** True on the repository's default branch, where a process counts as published. Any other branch is work in progress. */
+  get onDefaultBranch(): boolean {
+    return this.branch === this.defaultBranch
+  }
+
+  /** The page on GitHub for comparing this branch with the default one, where it can be merged. Absent on the default branch. */
+  compareUrl(): string | undefined {
+    if (this.onDefaultBranch || this.base !== 'https://api.github.com') return undefined
+    const enc = (b: string) => b.split('/').map(encodeURIComponent).join('/')
+    return `https://github.com/${this.cfg.owner}/${this.cfg.repo}/compare/${enc(this.defaultBranch)}...${enc(this.branch)}?expand=1`
+  }
+
+  /** The page on GitHub that lists the commits that touched a file on this branch. */
+  commitsUrl(path: string): string | undefined {
+    if (this.base !== 'https://api.github.com') return undefined
+    const enc = (b: string) => b.split('/').map(encodeURIComponent).join('/')
+    return `https://github.com/${this.cfg.owner}/${this.cfg.repo}/commits/${enc(this.branch)}/${enc(this.full(path))}`
+  }
+
   async read(path: string): Promise<ReadResult> {
-    const file = (await this.api('GET', this.repoPath(`/contents/${encodePath(this.full(path))}?ref=${encodeURIComponent(this.branch)}`))) as { type?: string; content?: string; encoding?: string; sha: string; size?: number }
+    return this.readAt(path, this.branch)
+  }
+
+  /** Reads a file as it is on another branch (or at a commit), such as the default branch. */
+  async readAt(path: string, ref: string): Promise<ReadResult> {
+    const file = (await this.api('GET', this.repoPath(`/contents/${encodePath(this.full(path))}?ref=${encodeURIComponent(ref)}`))) as { type?: string; content?: string; encoding?: string; sha: string; size?: number }
     if (Array.isArray(file) || (file.type && file.type !== 'file')) throw new StorageError('other', `${path} is not a file`)
     let b64 = file.content
     if (file.encoding !== 'base64' || (!b64 && (file.size ?? 0) > 0)) {

@@ -37,6 +37,8 @@ export const TOKENS: TokenInfo[] = [
   { id: 'warn', label: 'Problems', group: 'Status' },
   { id: 'ok', label: 'All clear and start', group: 'Status' },
   { id: 'amber', label: 'Warnings and end', group: 'Status' },
+  { id: 'wip', label: 'Changes still in progress', group: 'Versions', hint: 'Shown on changes in a version that has not been published, or on a branch that is not main' },
+  { id: 'published', label: 'Changes that are published', group: 'Versions', hint: 'Shown on changes in a version that has been published' },
 ]
 
 /** The built-in look, as styles.css has it. */
@@ -45,11 +47,13 @@ export const BASE: Record<Mode, Colors> = {
     bg: '#f1f4f7', surface: '#ffffff', 'surface-2': '#f6f8fa', ink: '#16202a', muted: '#556473', line: '#d2dae1', 'line-soft': '#e4e9ee',
     warn: '#b3261e', amber: '#a15c00', ok: '#17794a', R: '#1f5fbf', A: '#9a4d00', C: '#6a46a8', I: '#55626e',
     canvas: '#f7f9fb', dots: '#cfd8e0', lane: '#f6f8fa', 'lane-odd': '#ecf0f4', edge: '#6d7c8a',
+    wip: '#c62828', published: '#1b873f',
   },
   dark: {
     bg: '#0e1419', surface: '#172029', 'surface-2': '#1c2731', ink: '#e5ecf2', muted: '#95a6b4', line: '#2f3e4b', 'line-soft': '#243240',
     warn: '#ff8f86', amber: '#f0b35a', ok: '#62d394', R: '#86b4ff', A: '#ffb265', C: '#c6abff', I: '#aebdca',
     canvas: '#111920', dots: '#2a3845', lane: '#131c24', 'lane-odd': '#18232d', edge: '#8b9cab',
+    wip: '#ff7b72', published: '#5fd48a',
   },
 }
 

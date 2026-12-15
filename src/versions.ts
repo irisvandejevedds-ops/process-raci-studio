@@ -3,13 +3,19 @@
 import { diffProcess, type ProcessDiff } from './diff'
 import type { ProcessFile } from './types'
 
+/** Notes on lines of the change log, by the line's key (see changelog.ts). */
+export type Notes = Record<string, string>
+
 /** One published version: a full copy of the process as it was when published. */
 export interface VersionEntry {
   /** 1, 2, 3 … never reused */
   n: number
   /** When it was published, ISO 8601 */
   at: string
+  /** What the version was for, written when it was published */
   note?: string
+  /** Notes on the lines of this version's change log */
+  notes?: Notes
   doc: ProcessFile
 }
 
@@ -20,6 +26,8 @@ export interface HistoryFile {
   process: string
   /** Oldest first */
   versions: VersionEntry[]
+  /** Notes on the change log of the version being worked on. They move into that version when it is published. */
+  draftNotes?: Notes
 }
 
 export const HISTORY_EXT = /\.raci-history\.json$/i
@@ -53,31 +61,102 @@ export interface VersionStatus {
   published?: VersionEntry
 }
 
-export function statusOf(h: HistoryFile, doc: ProcessFile): VersionStatus {
-  const last = latestVersion(h)
-  if (last && sameProcess(last.doc, doc)) return { state: 'published', number: last.n, label: `v${last.n}`, published: last }
-  const number = (last?.n ?? 0) + 1
-  return { state: 'draft', number, label: `v${number} · WIP`, published: last }
+/**
+ * Where the process is kept, when that matters for whether it counts as published.
+ * Published means "on the main line": on GitHub that is the default branch, and in a folder that is a git clone it is the
+ * branch the clone calls main. On any other branch the process is work in progress until it has been merged.
+ */
+export interface VersionContext {
+  /** True on a branch other than the main one: always work in progress, whatever has been published on the branch */
+  branchWip?: boolean
+  /** The name of that branch, for messages */
+  branch?: string
+  /** The history on the main line, when it can be read (GitHub). The process counts as published when it equals its latest version. */
+  trunk?: HistoryFile
 }
 
-/** The version to compare with: for a draft, the last published one; for a published one, the one before it. */
-export function previousVersion(h: HistoryFile, doc: ProcessFile): VersionEntry | undefined {
-  const st = statusOf(h, doc)
-  if (st.state === 'draft') return st.published
+export function statusOf(h: HistoryFile, doc: ProcessFile, ctx: VersionContext = {}): VersionStatus {
+  const last = latestVersion(h)
+  const matches = !!last && sameProcess(last.doc, doc)
+  const onTrunk = ctx.trunk ? latestVersion(ctx.trunk) : undefined
+  const trunkMatches = !!onTrunk && sameProcess(onTrunk.doc, doc)
+  // on a side branch the process is published only once it is the same as what the main line has
+  const published = ctx.branchWip ? trunkMatches : matches
+  if (published) {
+    const v = ctx.branchWip ? onTrunk! : last!
+    return { state: 'published', number: v.n, label: `v${v.n}`, published: v }
+  }
+  const number = matches ? last!.n : Math.max(last?.n ?? 0, onTrunk?.n ?? 0) + 1
+  return { state: 'draft', number, label: `v${number} · WIP`, published: ctx.trunk ? onTrunk : last }
+}
+
+/**
+ * The version to compare with. For work in progress, the last published version (on a side branch: what the main line has).
+ * For a process that is published, the version before it.
+ */
+export function previousVersion(h: HistoryFile, doc: ProcessFile, ctx: VersionContext = {}): VersionEntry | undefined {
+  const st = statusOf(h, doc, ctx)
+  if (ctx.trunk) {
+    if (st.state === 'draft') return latestVersion(ctx.trunk)
+    const i = ctx.trunk.versions.findIndex((v) => v.n === st.number)
+    return i > 0 ? ctx.trunk.versions[i - 1] : undefined
+  }
+  const last = latestVersion(h)
+  // work in progress with changes: compare with the last version. Otherwise the process is that last version
+  // (published, or published on a side branch), so compare with the one before it.
+  if (st.state === 'draft' && !(last && sameProcess(last.doc, doc))) return last
   return h.versions[h.versions.length - 2]
 }
 
-export function diffAgainstPrevious(h: HistoryFile, doc: ProcessFile): { base: VersionEntry | undefined; diff: ProcessDiff } {
-  const base = previousVersion(h, doc)
+export function diffAgainstPrevious(h: HistoryFile, doc: ProcessFile, ctx: VersionContext = {}): { base: VersionEntry | undefined; diff: ProcessDiff } {
+  const base = previousVersion(h, doc, ctx)
   return { base, diff: diffProcess(base?.doc, doc) }
 }
 
-/** Publishes the process as the next version. Returns the same history when nothing changed since the last one. */
+/** Publishes the process as the next version. Returns the same history when nothing changed since the last one. Notes written on the draft move into the new version. */
 export function publish(h: HistoryFile, doc: ProcessFile, opts: { at: string; note?: string }): { history: HistoryFile; entry?: VersionEntry } {
   const last = latestVersion(h)
   if (last && sameProcess(last.doc, doc)) return { history: h }
-  const entry: VersionEntry = { n: (last?.n ?? 0) + 1, at: opts.at, ...(opts.note?.trim() ? { note: opts.note.trim() } : {}), doc: structuredClone(doc) }
-  return { history: { ...h, process: doc.id, versions: [...h.versions, entry] }, entry }
+  const notes = h.draftNotes && Object.keys(h.draftNotes).length ? { ...h.draftNotes } : undefined
+  const entry: VersionEntry = {
+    n: (last?.n ?? 0) + 1,
+    at: opts.at,
+    ...(opts.note?.trim() ? { note: opts.note.trim() } : {}),
+    ...(notes ? { notes } : {}),
+    doc: structuredClone(doc),
+  }
+  const { draftNotes: _moved, ...rest } = h
+  return { history: { ...rest, process: doc.id, versions: [...h.versions, entry] }, entry }
+}
+
+/** Which notes: those of a published version, or of the version being worked on. */
+export type NoteScope = number | 'draft'
+
+export const notesOf = (h: HistoryFile, scope: NoteScope): Notes => (scope === 'draft' ? h.draftNotes : h.versions.find((v) => v.n === scope)?.notes) ?? {}
+
+/** Sets, changes or (with empty text) removes the note on one line of a change log. */
+export function setNote(h: HistoryFile, scope: NoteScope, key: string, text: string): HistoryFile {
+  const clean = text.trim()
+  const next = { ...notesOf(h, scope) }
+  if (clean) next[key] = clean
+  else delete next[key]
+  const out = Object.keys(next).length ? next : undefined
+  if (scope === 'draft') {
+    const { draftNotes: _old, ...rest } = h
+    return out ? { ...rest, draftNotes: out } : rest
+  }
+  return { ...h, versions: h.versions.map((v) => (v.n === scope ? withNotes(v, out) : v)) }
+}
+
+function withNotes(v: VersionEntry, notes: Notes | undefined): VersionEntry {
+  const { notes: _old, ...rest } = v
+  return notes ? { ...rest, notes } : rest
+}
+
+/** Changes the note written when a version was published. */
+export function setVersionNote(h: HistoryFile, n: number, text: string): HistoryFile {
+  const clean = text.trim()
+  return { ...h, versions: h.versions.map((v) => { if (v.n !== n) return v; const { note: _old, ...rest } = v; return clean ? { ...rest, note: clean } : rest }) }
 }
 
 /** Keeps only the newest `keep` versions (the browser store keeps two: enough to compare). */
@@ -91,14 +170,18 @@ export const versionDoc = (h: HistoryFile, n: number): ProcessFile | undefined =
 // ---- files ----
 
 export function serializeHistory(h: HistoryFile): string {
+  const has = (n?: Notes): n is Notes => !!n && Object.keys(n).length > 0
   const out = {
     schemaVersion: 1,
     kind: 'history',
     process: h.process,
-    versions: h.versions.map((v) => ({ n: v.n, at: v.at, ...(v.note ? { note: v.note } : {}), doc: v.doc })),
+    versions: h.versions.map((v) => ({ n: v.n, at: v.at, ...(v.note ? { note: v.note } : {}), ...(has(v.notes) ? { notes: v.notes } : {}), doc: v.doc })),
+    ...(has(h.draftNotes) ? { draftNotes: h.draftNotes } : {}),
   }
   return JSON.stringify(out, null, 2) + '\n'
 }
+
+const isNotes = (x: unknown): x is Notes => !!x && typeof x === 'object' && !Array.isArray(x) && Object.values(x).every((t) => typeof t === 'string')
 
 export function parseHistory(text: string): HistoryFile {
   let data: unknown
@@ -124,8 +207,10 @@ export function parseHistory(text: string): HistoryFile {
       seen.add(v.n)
       if (typeof v.at !== 'string' || Number.isNaN(Date.parse(v.at))) problems.push(`Version ${v.n} needs a date`)
       if (!v.doc || typeof v.doc !== 'object' || (v.doc as ProcessFile).schemaVersion !== 1 || !Array.isArray((v.doc as ProcessFile).nodes)) problems.push(`Version ${v.n} does not hold a process`)
+      if (v.notes !== undefined && !isNotes(v.notes)) problems.push(`The notes of version ${v.n} must be text by line`)
     })
   }
+  if (d.draftNotes !== undefined && !isNotes(d.draftNotes)) problems.push('"draftNotes" must be text by line')
   if (problems.length) throw new Error(problems.slice(0, 5).join('. '))
   return d as HistoryFile
 }

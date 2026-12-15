@@ -16,6 +16,7 @@ import {
 } from './storage/types'
 import type { ProcessFile, WorkspaceFile } from './types'
 import { WORKSPACE_FILE, blankWorkspace, parseWorkspace, serializeWorkspace } from './workspace'
+import { historyPathFor } from './versions'
 import { useKit } from './ui/kit'
 
 interface DocMeta {
@@ -112,6 +113,8 @@ export function useStudio() {
   const wsQueue = useRef<Promise<unknown>>(Promise.resolve())
   const catalogCache = useRef(new Map<string, CatalogEntry>())
   const catalogRun = useRef<Promise<void> | null>(null)
+  /** What the last successful save wrote, and where: a version is a copy of exactly this */
+  const lastSaved = useRef<{ path: string; doc: ProcessFile } | null>(null)
 
   // ---- the catalog: every process of the workspace, for links between processes, groups and the all-processes views ----
 
@@ -303,6 +306,7 @@ export function useStudio() {
         result = await write({ overwrite: true })
       }
       catalogCache.current.set(path, { path, revision: result.revision, file: snapshot })
+      lastSaved.current = { path, doc: snapshot }
       upsert(path, result.revision)
       if (docToken.current === token) {
         setMeta((cur) => (cur.open ? { ...cur, path, revision: result.revision, saved: snapshot } : cur))
@@ -344,6 +348,17 @@ export function useStudio() {
     queue.current = run.catch(() => undefined)
     return run
   }, [doSave])
+
+  /**
+   * Saves the process when it has changes (or was never saved), and says what is now stored: the process and where.
+   * Null when saving did not happen (cancelled, or it failed). Publishing a version starts here, so a version is always what is stored.
+   */
+  const ensureSaved = useCallback(async (opts: SaveOptions = {}): Promise<{ path: string; doc: ProcessFile } | null> => {
+    const { dirty: unsaved, meta: m } = latest.current
+    if (!unsaved && m.path && m.saved) return { path: m.path, doc: m.saved }
+    const ok = await save(opts)
+    return ok ? lastSaved.current : null
+  }, [save])
 
   const saveAs = useCallback(async () => {
     const { file: f, entries: list, meta: m } = latest.current
@@ -614,12 +629,14 @@ export function useStudio() {
     const entry = latest.current.entries.find((e) => e.path === path)
     const answer = await kit.confirm({
       title: `Delete ${basename(path)}?`,
-      body: <p>{ad.kind === 'github' ? 'This makes a commit that removes the file. It stays in the repository history.' : 'The file is removed from the workspace. This cannot be undone.'}</p>,
+      body: <p>{ad.kind === 'github' ? 'This makes a commit that removes the file and its version history. They stay in the repository history.' : 'The file and its version history are removed from the workspace. This cannot be undone.'}</p>,
       actions: [{ label: 'Delete', value: 'delete', danger: true }, { label: 'Cancel', value: 'cancel', primary: true }],
     })
     if (answer !== 'delete') return
     try {
       await ad.remove(path, { revision: entry?.revision, message: `Delete ${path}` })
+      // the version history goes with the process; there may be none
+      if (isProcessPath(path)) await ad.remove(historyPathFor(path), { message: `Delete the version history of ${path}` }).catch(() => undefined)
       setEntries((list) => list.filter((e) => e.path !== path))
       if (latest.current.meta.path === path) {
         docToken.current++
@@ -650,6 +667,8 @@ export function useStudio() {
     if (latest.current.meta.path === path && !(await guard())) return
     try {
       const done = await ad.rename(path, to, { revision: entry?.revision, message: `Rename ${path} to ${to}` })
+      // the version history goes with the process; there may be none
+      if (proc) await ad.rename(historyPathFor(path), historyPathFor(to), { message: `Rename the version history of ${path} to ${to}` }).catch(() => undefined)
       setEntries((list) => [...list.filter((e) => e.path !== path), { path: to, name: basename(to), revision: done.revision }].sort(byPath))
       if (latest.current.meta.path === path) setMeta((cur) => ({ ...cur, path: to, revision: done.revision }))
     } catch (e) {
@@ -766,6 +785,7 @@ export function useStudio() {
     refresh,
     openPath,
     save,
+    ensureSaved,
     saveAs,
     guard,
     revert,
