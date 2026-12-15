@@ -8,6 +8,7 @@ import { Icon } from './icons'
 import { LETTER_NAMES, LETTER_ORDER } from './Matrix'
 import { plural } from './kit'
 import { RoleChips } from './Records'
+import { FieldGuide } from './StepFacts'
 import { LinkText } from './Records'
 
 interface Common {
@@ -18,6 +19,7 @@ interface Common {
 
 const TYPE_LABEL: Record<string, string> = { task: 'Task', decision: 'Decision', document: 'Document', start: 'Start', end: 'End' }
 const stepName = (file: ProcessFile, id: string) => file.nodes.find((n) => n.id === id)?.label || id
+const laneIn = (file: ProcessFile, id: string) => file.lanes?.find((l) => l.id === file.nodes.find((n) => n.id === id)?.lane)?.name
 
 interface Focus {
   /** "step:id" or "link:id" when the cursor should go to that item's name field */
@@ -159,6 +161,7 @@ function StepEditor(props: Common & Focus & {
   const change = (f: (s: Step) => Step, key?: string) => props.onEdit((file) => updateStep(file, step.id, f), key && `${step.id}:${key}`)
   const text = (key: 'description' | 'sla' | 'notes', value: string) => change((s) => ({ ...s, [key]: value || undefined }), key)
   const mine = props.issues.filter((i) => i.step === step.id)
+  const laneOf = (id: string) => laneIn(file, id)
   const outgoing = file.edges.filter((e) => e.source === step.id)
   const incoming = file.edges.filter((e) => e.target === step.id)
   const linked = new Set(outgoing.map((e) => e.target))
@@ -292,12 +295,12 @@ function StepEditor(props: Common & Focus & {
       )}
 
       <fieldset>
-        <legend>Links</legend>
+        <legend>Connects to</legend>
         {outgoing.length + incoming.length === 0 && <p className="hint">No links yet. Connect this step to another one.</p>}
         {outgoing.map((e) => (
           <div className="link-row" key={e.id}>
             <button className="link-target" onClick={() => props.onSelect({ kind: 'step', id: e.target })} title="Go to this step">
-              <Icon name="chevronRight" size={14} /> {stepName(file, e.target)}
+              <Icon name="chevronRight" size={14} /> {stepName(file, e.target)}{laneOf(e.target) && <span className="muted"> · {laneOf(e.target)}</span>}
             </button>
             <input
               aria-label={`Label for the link to ${stepName(file, e.target)}`}
@@ -313,7 +316,7 @@ function StepEditor(props: Common & Focus & {
         {incoming.map((e) => (
           <div className="link-row incoming" key={e.id}>
             <button className="link-target" onClick={() => props.onSelect({ kind: 'step', id: e.source })} title="Go to this step">
-              <Icon name="chevronRight" size={14} /> from {stepName(file, e.source)}
+              <Icon name="chevronRight" size={14} /> from {stepName(file, e.source)}{laneOf(e.source) && <span className="muted"> · {laneOf(e.source)}</span>}
             </button>
             <span className="muted">{e.label}</span>
             <span />
@@ -341,6 +344,7 @@ function StepEditor(props: Common & Focus & {
         value={step.metadata}
         onChange={(next) => change((s) => ({ ...s, metadata: next }), 'metadata')}
       />
+      <div className="facts"><FieldGuide keys={Object.keys(step.metadata ?? {})} /></div>
     </div>
   )
 }

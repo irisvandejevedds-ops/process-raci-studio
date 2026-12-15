@@ -25,6 +25,19 @@ export const DETAIL_GUIDE: Record<string, { label: string; help: string }> = {
 const title = (k: string) => DETAIL_GUIDE[k]?.label ?? k.replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
 const show = (v: unknown) => (typeof v === 'string' ? v : Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join(', ') : JSON.stringify(v))
 
+/** The callout that says what every field on a step means. */
+export function FieldGuide({ keys }: { keys: string[] }) {
+  return (
+    <details className="guide">
+      <summary><Icon name="help" size={14} /> What these fields mean</summary>
+      <dl>
+        {FIELD_GUIDE.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
+        {keys.map((k) => <div key={`m-${k}`}><dt>{title(k)}</dt><dd>{DETAIL_GUIDE[k]?.help ?? 'An extra detail added by the process author.'}</dd></div>)}
+      </dl>
+    </details>
+  )
+}
+
 export function StepFacts(props: {
   file: ProcessFile
   step: Step
@@ -127,13 +140,7 @@ export function StepFacts(props: {
         </section>
       )}
 
-      <details className="guide">
-        <summary><Icon name="help" size={14} /> What these fields mean</summary>
-        <dl>
-          {FIELD_GUIDE.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
-          {meta.map(([k]) => <div key={`m-${k}`}><dt>{title(k)}</dt><dd>{DETAIL_GUIDE[k]?.help ?? 'An extra detail added by the process author.'}</dd></div>)}
-        </dl>
-      </details>
+      <FieldGuide keys={meta.map(([k]) => k)} />
     </div>
   )
 }
