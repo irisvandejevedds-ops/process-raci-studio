@@ -1,4 +1,4 @@
-# Process RACI Studio
+# Props Studio
 
 Draw a process as swimlanes, say who is **R**esponsible, **A**ccountable, **C**onsulted and **I**nformed for each step, and keep all of it in one plain JSON file per process.
 
@@ -14,14 +14,14 @@ Open <http://localhost:8000> in Chrome or Edge. The first visit opens a sample i
 
 ### Portable version
 
-[`portable/process-raci-studio.html`](portable/process-raci-studio.html) is the whole app in one file: nothing to install and no server. On GitHub open the file and press *Download raw file*, then double-click what you downloaded. It opens in Chrome or Edge (folders on your computer work there too) and in Firefox or Safari (without folders). It needs no internet connection and uses your system font when offline. Your work is kept in the browser or in a folder you choose, as usual.
+[`portable/props-studio.html`](portable/props-studio.html) is the whole app in one file: nothing to install and no server. On GitHub open the file and press *Download raw file*, then double-click what you downloaded. It opens in Chrome or Edge (folders on your computer work there too) and in Firefox or Safari (without folders). It needs no internet connection and uses your system font when offline. Your work is kept in the browser or in a folder you choose, as usual.
 
 The file is generated from the code. After changing the code run `npm run build:portable` and commit the new file.
 
 | Command | What it does |
 | --- | --- |
 | `npm run build` | Bundles `src/` into `dist/` (`index.html`, `app.js`, `app.css`). |
-| `npm run build:portable` | Also writes `portable/process-raci-studio.html`, the whole app in one file. |
+| `npm run build:portable` | Also writes `portable/props-studio.html`, the whole app in one file. |
 | `npm run typecheck` | TypeScript check. |
 | `npm run test:unit` | Unit tests for the model, codecs, validation and storage (`node:test`). |
 | `npm test` | Typecheck + unit tests. |

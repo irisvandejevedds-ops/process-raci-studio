@@ -17,5 +17,5 @@ const out = html
 if (!out.includes('<style>') || !out.includes('<script>\n')) throw new Error('src/index.html changed shape: update build-portable.mjs')
 
 mkdirSync('portable', { recursive: true })
-writeFileSync('portable/process-raci-studio.html', out)
-console.log(`portable/process-raci-studio.html  ${Math.round(out.length / 1024)} KB`)
+writeFileSync('portable/props-studio.html', out)
+console.log(`portable/props-studio.html  ${Math.round(out.length / 1024)} KB`)

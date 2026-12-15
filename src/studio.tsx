@@ -524,7 +524,7 @@ export function useStudio() {
   }, [kit, load])
 
   useEffect(() => {
-    document.title = meta.open ? `${dirty ? '• ' : ''}${file.name ?? file.id} · Process RACI Studio` : 'Process RACI Studio'
+    document.title = meta.open ? `${dirty ? '• ' : ''}${file.name ?? file.id} · Props Studio` : 'Props Studio'
   }, [meta.open, dirty, file.name, file.id])
 
   const status: SaveStatus = saving ? 'saving' : saveError ? 'failed' : dirty ? 'unsaved' : 'saved'

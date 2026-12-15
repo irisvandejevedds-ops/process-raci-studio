@@ -691,7 +691,7 @@ function Shell() {
                 <span className="status-text">{status}</span>
               </button>
             </>
-          ) : <span className="doc-title plain">Process RACI Studio</span>}
+          ) : <span className="doc-title plain">Props Studio</span>}
         </div>
         <span className="spacer" />
         {open && (
@@ -867,7 +867,7 @@ function Welcome(props: {
   return (
     <div className="welcome">
       <div className="welcome-card">
-        <h1>Process RACI Studio</h1>
+        <h1>Props Studio</h1>
         <p className="lead">Draw a process as swimlanes, say who is Responsible, Accountable, Consulted and Informed for each step, and keep it all in one plain file.</p>
         {props.loading
           ? <p className="hint">Opening your files…</p>

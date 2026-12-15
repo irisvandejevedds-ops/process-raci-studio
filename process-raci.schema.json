@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:process-raci-studio:process:1",
-  "title": "Process-RACI Studio process file",
+  "title": "Props Studio process file",
   "description": "One process: its roles, lanes, diagram and RACI assignments.",
   "$comment": "The application must also check what this schema does not: (1) IDs are unique within roles, lanes, nodes and edges. (2) Every role, lane, source and target reference exists. (3) Warn when a task has other than one A, or no R. (4) Warn when a task's R role is outside its lane, for lanes that list roles. Rules 3 and 4 are warnings so that drafts can be saved.",
   "type": "object",
