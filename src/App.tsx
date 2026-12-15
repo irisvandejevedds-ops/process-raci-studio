@@ -21,6 +21,7 @@ import { Matrix } from './ui/Matrix'
 import { Palette, type Command } from './ui/Palette'
 import { JsonPanel, Problems } from './ui/Panels'
 import { SetupDialog } from './ui/Setup'
+import { PeopleDialog } from './ui/People'
 import { ExportDialog, GitHubDialog, ImportDialog } from './ui/Transfer'
 import type { SavedConnection } from './storage/github'
 import { supportsLocalFolders, recentFolders, type RecentFolder } from './storage/local'
@@ -33,6 +34,7 @@ type Dlg =
   | { kind: 'export' }
   | { kind: 'github'; prefill?: SavedConnection }
   | { kind: 'setup'; tab?: 'roles' | 'lanes' }
+  | { kind: 'people'; tab?: 'people' | 'roles' }
   | { kind: 'settings'; section?: 'checks' }
   | { kind: 'info' }
   | { kind: 'help' }
@@ -409,6 +411,7 @@ function Shell() {
     { id: 'tidy', label: 'Tidy the layout', icon: 'sparkles', disabled: !open, words: 'arrange organise clean', run: doTidy },
     { id: 'fit', label: 'Fit the diagram in the window', hint: 'F', icon: 'fit', disabled: !open, words: 'zoom', run: () => canvas.current?.fit() },
     { id: 'roles', label: 'Roles…', icon: 'users', disabled: !open, words: 'people columns', run: () => setDialog({ kind: 'setup', tab: 'roles' }) },
+    { id: 'people', label: 'People and shared roles…', icon: 'users', words: 'team contact email phone icon workspace who fills role', run: () => setDialog({ kind: 'people' }) },
     { id: 'lanes', label: 'Lanes…', icon: 'rows', disabled: !open, words: 'swimlanes departments', run: () => setDialog({ kind: 'setup', tab: 'lanes' }) },
     { id: 'info', label: 'About this process…', icon: 'file', disabled: !open, words: 'name description rename', run: () => setDialog({ kind: 'info' }) },
     { id: 'tab-matrix', label: 'Show the RACI table', icon: 'matrix', disabled: !open, run: () => showPanel('matrix') },
@@ -579,6 +582,7 @@ function Shell() {
     { label: 'Discard changes since the last save', icon: 'undo', disabled: !open || s.isNew || !s.dirty, onSelect: () => void s.revert() },
     { label: 'About this process…', icon: 'file', disabled: !open, onSelect: () => setDialog({ kind: 'info' }) },
     { label: 'Roles and lanes…', icon: 'users', disabled: !open, onSelect: () => setDialog({ kind: 'setup' }) },
+    { label: 'People and shared roles…', icon: 'users', onSelect: () => setDialog({ kind: 'people' }) },
     { label: 'Tidy the layout', icon: 'sparkles', disabled: !open, onSelect: doTidy },
     { label: 'Close this process', icon: 'close', disabled: !open, onSelect: () => void s.closeDoc() },
     'sep',
@@ -708,6 +712,7 @@ function Shell() {
               <span className="show-narrow-inline">{problemCount || ''}</span>
             </button>
             <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'setup' })} title="Roles and lanes"><Icon name="users" size={16} /><span className="lbl">Roles and lanes</span></button>
+            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'people' })} title="People and shared roles"><Icon name="users" size={16} /><span className="lbl">People</span></button>
             <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'import' })} title="Import a table, a Mermaid diagram, a Visio drawing or a process file"><Icon name="upload" size={16} /><span className="lbl">Import</span></button>
             <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'export' })} title="Export a picture, a table, a board file or the process"><Icon name="download" size={16} /><span className="lbl">Export</span></button>
             <button className="btn primary" disabled={s.readOnly || (!s.dirty && !s.isNew)} onClick={() => void s.save()} title="Save (Ctrl+S)"><Icon name="save" size={16} /><span>{s.adapter?.autosave ? 'Save' : 'Commit'}</span></button>
@@ -823,6 +828,23 @@ function Shell() {
       {dialog?.kind === 'export' && <ExportDialog file={file} path={s.path} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'github' && <GitHubDialog prefill={dialog.prefill} onConnect={s.connectGitHub} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'setup' && <SetupDialog file={file} tab={dialog.tab} onEdit={edit} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'people' && (
+        <PeopleDialog
+          workspace={s.workspace}
+          file={open ? file : undefined}
+          onEditProcess={open ? edit : undefined}
+          onEdit={s.editWorkspace}
+          onSave={() => void s.saveWorkspace()}
+          dirty={s.workspaceDirty}
+          saving={s.workspaceSaving}
+          autosave={!!s.adapter?.autosave && settings.autosave}
+          storeLabel={s.adapter?.label ?? 'the workspace'}
+          error={s.workspaceError}
+          broken={s.workspaceBroken}
+          tab={dialog.tab}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog?.kind === 'settings' && <SettingsDialog settings={settings} section={dialog.section} onChange={set} onReset={reset} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'info' && (
         <InfoDialog

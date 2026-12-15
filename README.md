@@ -67,6 +67,11 @@ The file is generated from the code. After changing the code run `npm run build:
   - *Editing.* There is no live link to a Visio file. To change a process that lives in Visio: import the `.vsdx`, edit it here, export a new drawing. Colours, fonts and shapes that are not part of the process do not make the trip.
 - The **report page** is one HTML file with the diagram, the RACI table, a card per role and a table of the steps. It has no scripts and loads nothing, so it can be mailed, kept in a wiki or opened anywhere. `Ctrl P` (or Print in the Export dialog) prints it, or saves it as a PDF, instead of printing the app's own buttons.
 
+**People and shared roles**
+- *People and shared roles* (toolbar, More menu, `Ctrl K`) opens the workspace's list of shared roles and of the people who fill them: name, job title, email, phone, notes, and an icon (an emoji or letters, a small picture, or initials on a colour).
+- A process role is matched to a shared role by id, then by name, so a process can show who fills each role. *Share its roles* copies the open process's roles to the workspace, and *Add shared roles to it* does the reverse. A role is never added twice.
+- This lives in one `workspace.raci-workspace.json` at the root of the folder, repository or browser store, described by [`process-raci.workspace.schema.json`](process-raci.workspace.schema.json). It is not a process, so it is not in the file list. It saves like a process does, and each save is a commit on GitHub.
+
 **Make it yours**
 - Light, dark or follow the device; six accent colours; comfortable or compact spacing; larger text.
 - What a step shows (name only, plus Responsible, or the full RACI letters), link style, mini-map, snap, matrix column order, autosave on or off, ask for a commit message or not, show or hide non-process files in the file list.
@@ -141,6 +146,7 @@ If the browser blocks storage entirely (some embedded views do), the app still w
 | --- | --- |
 | `src/types.ts`, `src/model.ts` | The file's types and every edit as a pure function. |
 | `src/validate.ts` | Reference checks and the Problems rules. |
+| `src/workspace.ts` | The workspace file: shared roles and people, as pure functions like `model.ts`. |
 | `src/layout.ts` | Auto-layout of steps inside lanes. |
 | `src/history.ts` | Undo and redo. |
 | `src/storage/` | One interface, four adapters: memory, browser, local folder, GitHub. |

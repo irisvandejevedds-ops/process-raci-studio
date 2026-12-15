@@ -10,10 +10,11 @@ import { BrowserAdapter } from './storage/browser'
 import { GitHubAdapter, saveConnection, type GitHubConfig } from './storage/github'
 import { LocalDirectoryAdapter, rememberFolder, type RecentFolder } from './storage/local'
 import {
-  ConflictError, basename, byPath, describeError, dirname, isProcessPath, normalizePath,
+  ConflictError, basename, byPath, describeError, dirname, isProcessPath, isWorkspaceFile, normalizePath,
   type FileEntry, type StorageAdapter, type WriteOptions,
 } from './storage/types'
-import type { ProcessFile } from './types'
+import type { ProcessFile, WorkspaceFile } from './types'
+import { WORKSPACE_FILE, blankWorkspace, parseWorkspace, serializeWorkspace } from './workspace'
 import { useKit } from './ui/kit'
 
 interface DocMeta {
@@ -56,6 +57,19 @@ export function freePath(entries: FileEntry[], folder: string, base: string): st
   return make(n)
 }
 
+/** The file list without the workspace file, which is not a process and has its own place. */
+const withoutWorkspace = (list: FileEntry[]) => list.filter((e) => !isWorkspaceFile(e.path))
+
+interface WorkspaceMeta {
+  /** What was last read from or written to the store. null while there is no workspace file yet. */
+  saved: WorkspaceFile | null
+  revision?: string
+  /** The file exists but could not be read. It is never overwritten. */
+  problem?: string
+}
+const NO_WS: WorkspaceMeta = { saved: null }
+const EMPTY_WS = blankWorkspace()
+
 export interface SaveOptions {
   /** save under a different path */
   as?: string
@@ -76,18 +90,23 @@ export function useStudio() {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string>()
   const [savedAt, setSavedAt] = useState<number>()
+  const [workspace, setWorkspace] = useState<WorkspaceFile>(EMPTY_WS)
+  const [wsMeta, setWsMeta] = useState<WorkspaceMeta>(NO_WS)
+  const [wsSaving, setWsSaving] = useState(false)
+  const [wsSaveError, setWsSaveError] = useState<string>()
 
   const file = history.value
   const dirty = meta.open && (meta.saved === null || meta.saved !== file)
 
   // Always-current copies for event handlers and timers, which would otherwise see old values.
-  const latest = useRef({ file, meta, adapter, entries, settings, dirty })
-  latest.current = { file, meta, adapter, entries, settings, dirty }
+  const latest = useRef({ file, meta, adapter, entries, settings, dirty, workspace, wsMeta })
+  latest.current = { file, meta, adapter, entries, settings, dirty, workspace, wsMeta }
   const docToken = useRef(0)
   const wsToken = useRef(0)
   const queue = useRef<Promise<unknown>>(Promise.resolve())
   const browser = useRef<StorageAdapter | null>(null)
   const lastError = useRef('')
+  const wsQueue = useRef<Promise<unknown>>(Promise.resolve())
 
   // ---- loading a process into the editor ----
 
@@ -269,6 +288,29 @@ export function useStudio() {
 
   // ---- workspaces ----
 
+  /** Reads the workspace file, if the store has one. A missing file means an empty workspace. */
+  const loadWorkspace = useCallback(async (from: StorageAdapter, token: number) => {
+    try {
+      const read = await from.read(WORKSPACE_FILE)
+      if (token !== wsToken.current) return
+      const parsed = parseWorkspace(read.content)
+      setWorkspace(parsed)
+      setWsMeta({ saved: parsed, revision: read.revision })
+      setWsSaveError(undefined)
+    } catch (e) {
+      if (token !== wsToken.current) return
+      const notFound = (e as { code?: string })?.code === 'notfound' || (e instanceof DOMException && e.name === 'NotFoundError') || /not ?found|no such file|does not exist|404/i.test(e instanceof Error ? e.message : '')
+      if (notFound) {
+        setWorkspace(EMPTY_WS)
+        setWsMeta(NO_WS)
+      } else {
+        setWorkspace(EMPTY_WS)
+        setWsMeta({ saved: null, problem: describeError(e) })
+        kit.toast(`The workspace file could not be read, so people and shared roles are off: ${describeError(e)}`, 'error')
+      }
+    }
+  }, [kit])
+
   const refresh = useCallback(async () => {
     const ad = latest.current.adapter
     if (!ad) return
@@ -276,14 +318,19 @@ export function useStudio() {
     setLoading(true)
     setWsError(undefined)
     try {
-      const list = (await ad.list()).sort(byPath)
-      if (token === wsToken.current) setEntries(list)
+      const all = (await ad.list()).sort(byPath)
+      const list = withoutWorkspace(all)
+      if (token === wsToken.current) {
+        setEntries(list)
+        const ws = all.find((e) => isWorkspaceFile(e.path))
+        if (ws && ws.revision !== undefined && ws.revision !== latest.current.wsMeta.revision && !latest.current.wsMeta.problem) void loadWorkspace(ad, token)
+      }
     } catch (e) {
       if (token === wsToken.current) setWsError(describeError(e))
     } finally {
       if (token === wsToken.current) setLoading(false)
     }
-  }, [])
+  }, [loadWorkspace])
 
   const activate = useCallback(async (next: StorageAdapter, opts: { openLast?: boolean } = {}) => {
     const token = ++wsToken.current
@@ -292,20 +339,24 @@ export function useStudio() {
     latest.current.adapter = next
     setEntries([])
     setMeta(NONE)
+    setWorkspace(EMPTY_WS)
+    setWsMeta(NO_WS)
+    setWsSaveError(undefined)
     setLoading(true)
     setWsError(undefined)
     try {
-      let list = (await next.list()).sort(byPath)
+      let list = withoutWorkspace((await next.list()).sort(byPath))
       if (next.kind === 'browser' || next.kind === 'memory') {
         if (!wasSeeded() && !list.length) {
           await next.write(SAMPLE_NAME, serialize(sampleFile()), { overwrite: true }).catch(() => undefined)
-          list = (await next.list()).sort(byPath)
+          list = withoutWorkspace((await next.list()).sort(byPath))
         }
         markSeeded()
       }
       if (token !== wsToken.current) return
       setEntries(list)
       latest.current.entries = list
+      await loadWorkspace(next, token)
       if (!next.persistent) kit.toast('This browser is not letting the page keep files, so they will be lost when you close the tab. Use Export to keep what you make.', 'error')
       if (opts.openLast) {
         const last = latest.current.settings.lastPath
@@ -317,7 +368,7 @@ export function useStudio() {
     } finally {
       if (token === wsToken.current) setLoading(false)
     }
-  }, [loadFrom, kit])
+  }, [loadFrom, loadWorkspace, kit])
 
   // first start
   useEffect(() => {
@@ -362,6 +413,68 @@ export function useStudio() {
     if (next.truncated) kit.toast('The repository is very large and GitHub cut the file list short.', 'info')
     return true
   }, [guard, activate, kit])
+
+  // ---- the workspace: shared roles and people ----
+
+  const wsDirty = wsMeta.saved === null ? workspace !== EMPTY_WS : wsMeta.saved !== workspace
+
+  const doSaveWorkspace = useCallback(async (opts: { silent?: boolean; message?: string }): Promise<boolean> => {
+    const { workspace: snapshot, wsMeta: m, adapter: ad } = latest.current
+    if (!ad || m.problem) return false
+    const token = wsToken.current
+    const message = opts.message ?? 'Update people and shared roles'
+    setWsSaving(true)
+    try {
+      let result: { revision?: string }
+      try {
+        result = await ad.write(WORKSPACE_FILE, serializeWorkspace(snapshot), { message, revision: m.revision, overwrite: m.saved === null })
+      } catch (e) {
+        if (!(e instanceof ConflictError) || opts.silent) throw e
+        const choice = await kit.confirm({
+          title: 'The workspace file changed somewhere else',
+          body: <p>People or shared roles were changed in another tab, another program or by someone else. What should happen to your edits?</p>,
+          actions: [{ label: 'Keep mine', value: 'overwrite', danger: true }, { label: 'Load theirs, drop mine', value: 'reload' }, { label: 'Cancel', value: 'cancel', primary: true }],
+        })
+        if (choice === 'reload') {
+          await loadWorkspace(ad, token)
+          return false
+        }
+        if (choice !== 'overwrite') return false
+        result = await ad.write(WORKSPACE_FILE, serializeWorkspace(snapshot), { message, overwrite: true })
+      }
+      if (token === wsToken.current) {
+        setWsMeta({ saved: snapshot, revision: result.revision })
+        setWsSaveError(undefined)
+      }
+      if (!opts.silent) kit.toast(ad.autosave ? 'Saved' : `Committed to ${ad.label}`, 'success')
+      return true
+    } catch (e) {
+      const text = e instanceof ConflictError ? `${describeError(e)}. Press Save to choose what to do.` : describeError(e)
+      if (token === wsToken.current) setWsSaveError(text)
+      kit.toast(`Could not save people and roles: ${text}`, 'error')
+      return false
+    } finally {
+      setWsSaving(false)
+    }
+  }, [kit, loadWorkspace])
+
+  /** Saves the workspace file one at a time, always starting from the newest state. */
+  const saveWorkspace = useCallback((opts: { silent?: boolean; message?: string } = {}) => {
+    const run = wsQueue.current.then(() => doSaveWorkspace(opts))
+    wsQueue.current = run.catch(() => undefined)
+    return run
+  }, [doSaveWorkspace])
+
+  const editWorkspace = useCallback((change: (w: WorkspaceFile) => WorkspaceFile) => {
+    if (latest.current.wsMeta.problem) return
+    setWorkspace((w) => change(w))
+  }, [])
+
+  useEffect(() => {
+    if (!wsDirty || wsMeta.problem || !adapter?.autosave || !settings.autosave) return
+    const timer = setTimeout(() => void saveWorkspace({ silent: true }), 900)
+    return () => clearTimeout(timer)
+  }, [workspace, wsDirty, wsMeta.problem, adapter, settings.autosave, saveWorkspace])
 
   // ---- files ----
 
@@ -488,7 +601,8 @@ export function useStudio() {
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if (!latest.current.dirty) return
+      const now = latest.current
+      if (!now.dirty && !(now.wsMeta.saved === null ? now.workspace !== EMPTY_WS : now.wsMeta.saved !== now.workspace)) return
       e.preventDefault()
       e.returnValue = ''
     }
@@ -551,6 +665,13 @@ export function useStudio() {
     entries,
     loading,
     wsError,
+    workspace,
+    workspaceDirty: wsDirty,
+    workspaceSaving: wsSaving,
+    workspaceError: wsSaveError ?? wsMeta.problem,
+    workspaceBroken: !!wsMeta.problem,
+    editWorkspace,
+    saveWorkspace,
     refresh,
     openPath,
     save,

@@ -44,3 +44,31 @@ export interface ProcessFile {
 /** A step that should carry RACI assignments (tasks, custom types, or anything already assigned). */
 export const needsRaci = (s: Step) => s.type === 'task' || s.type.startsWith('x-')
 export const hasRaci = (s: Step) => needsRaci(s) || !!s.raci
+
+// ---- the workspace file: what is shared by every process in one folder, repository or browser store ----
+
+export interface Person {
+  id: string
+  name: string
+  email?: string
+  phone?: string
+  title?: string
+  /** A short text such as an emoji, or a small picture as a data: URL. Initials are shown when empty. */
+  icon?: string
+  /** Background colour behind the icon or initials */
+  color?: string
+  /** The roles this person fills, by workspace role id */
+  roles: string[]
+  notes?: string
+  metadata?: Record<string, unknown>
+}
+export interface WorkspaceFile {
+  schemaVersion: 1
+  kind: 'workspace'
+  id: string
+  name?: string
+  /** Roles shared by all processes. A process role with the same id (or name) is the same role. */
+  roles: Role[]
+  people: Person[]
+  metadata?: Record<string, unknown>
+}

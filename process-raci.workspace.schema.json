@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:process-raci-studio:workspace:1",
+  "title": "Process-RACI Studio workspace file",
+  "description": "What every process in one folder, repository or browser store shares: the roles, and the people who fill them. Stored as workspace.raci-workspace.json at the root.",
+  "$comment": "The application must also check what this schema does not: ids are unique within roles and within people, and every role a person fills exists. A process role is matched to a workspace role by id, then by name.",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "id", "roles", "people"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "workspace" },
+    "id": { "$ref": "#/$defs/id" },
+    "name": { "type": "string" },
+    "roles": { "type": "array", "items": { "$ref": "#/$defs/role" } },
+    "people": { "type": "array", "items": { "$ref": "#/$defs/person" } },
+    "metadata": { "$ref": "#/$defs/metadata" }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$" },
+    "metadata": { "description": "Free-form custom fields.", "type": "object" },
+    "role": {
+      "type": "object",
+      "required": ["id", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "minLength": 1 },
+        "department": { "type": "string" },
+        "metadata": { "$ref": "#/$defs/metadata" }
+      }
+    },
+    "person": {
+      "type": "object",
+      "required": ["id", "name", "roles"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "icon": { "type": "string", "description": "A few characters (an emoji), or a small picture as a data:image URL of at most 60000 characters.", "maxLength": 60000 },
+        "color": { "type": "string", "description": "Background colour of the icon, such as #3b82c4." },
+        "roles": { "type": "array", "items": { "$ref": "#/$defs/id" }, "uniqueItems": true },
+        "notes": { "type": "string" },
+        "metadata": { "$ref": "#/$defs/metadata" }
+      }
+    }
+  }
+}

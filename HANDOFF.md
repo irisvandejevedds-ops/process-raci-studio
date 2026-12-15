@@ -13,6 +13,18 @@ The user asked for a finished, working v1 with quality-of-life features, customi
 - `dist/` is not committed. `npm run build` makes it.
 - A portable single-file build is committed at `portable/process-raci-studio.html` (`npm run build:portable`, script `build-portable.mjs`) so it can be downloaded from GitHub. It is generated, so it goes stale when the code changes: regenerate and commit it at the end of a session. Checked by opening it from `file://` (edits, reload, storage and the folder picker work) and by running the core e2e against it (copy it as `index.html` into a folder and set `DIST`).
 
+## Version 2 work (branch `feature/records-groups-people`, started 2026-12-14)
+
+The user tried v1 and asked for, before DMAIC or board exports: step types **Document** and **Process** (a step that stands for another process), **process groups**, **links between a process's end and another process's start** (and to documents), **hyperlinks / storage paths on every step**, a **Records tab** beside the RACI table (document title, Responsible, where it is stored, editors, read-only users), **per-role views** both inside a process (diagram, RACI, records) and **global across all processes**, and **people** assigned to roles with name, contact info and an icon.
+
+Decisions (confirmed with the user): shared data lives in **one workspace file** (`workspace.raci-workspace.json`, kind `workspace`) next to the processes; each process stays its own file and stays self-contained. Build order: 1 workspace, shared roles and people; 2 Document and Process step types plus links and paths on every step; 3 process groups and cross-process links; 4 Records tab; 5 per-role views, per process then global.
+
+- **Phase 1, done:** `src/workspace.ts` (pure edits, parse, serialize, checks), `WorkspaceFile` and `Person` in `src/types.ts`, `process-raci.workspace.schema.json`, workspace state in `src/studio.tsx` (loaded with the store, autosaved where the store autosaves, never overwritten if it cannot be read, kept out of the process file list), the People dialog in `src/ui/People.tsx`. Tests: `test/unit/workspace.test.ts`, e2e section `people`.
+- **Not yet:** everything in phases 2 to 5. Groups will be added to the workspace file (additive, still schemaVersion 1). Roles are matched by id then name (`workspaceRoleFor`), so global per-role views can aggregate across process files without changing them.
+- On GitHub (no autosave) a changed workspace is committed with the *Save to GitHub* button in the dialog; closing the dialog does not save it.
+
+Test notes from this machine (macOS): `npm test` passes (86 tests). In the e2e suite `Ctrl-click does the same as Shift-click` and `Ctrl C says what it copied` fail on macOS, also on the untouched branch (Ctrl-click is a right-click there and copy is Cmd+C); they were written on Linux. The unit runner used to fail on paths with a space ("bm eliot"); fixed with `fileURLToPath`. Run e2e with `CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"` and a Python that has `playwright` and `jsonschema`. The very first section of a cold run can fail one timing check; rerun.
+
 ## Decisions made (and why)
 
 - One JSON file per process, holding map and RACI; Mermaid, Markdown and CSV are import/export codecs, not the model.

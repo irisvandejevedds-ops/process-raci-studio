@@ -21,6 +21,10 @@ try:
     SCHEMA = Draft202012Validator(json.load(open(ROOT / "process-raci.schema.json")))
 except Exception:  # the schema check is a bonus
     SCHEMA = None
+try:
+    WS_SCHEMA = Draft202012Validator(json.load(open(ROOT / "process-raci.workspace.schema.json")))
+except Exception:
+    WS_SCHEMA = None
 
 # ---------------------------------------------------------------- harness
 
@@ -196,6 +200,10 @@ LIST_STORED = """async () => {
 
 def valid(doc):
     return SCHEMA is None or SCHEMA.is_valid(doc)
+
+
+def valid_workspace(doc):
+    return WS_SCHEMA is None or WS_SCHEMA.is_valid(doc)
 
 
 # ---------------------------------------------------------------- sections
@@ -1457,6 +1465,96 @@ def low_contrast(app):
 def accessibility_problems(app):
     r = app.pg.evaluate(NAMES_JS)
     return r["unnamed"] + [f"dialog without a name: {d}" for d in r["dialogs"]] + [f"duplicate id: {i}" for i in r["dupIds"]]
+
+
+@section
+def people(app):
+    """People and shared roles: the workspace file, adding roles and people, icons, matching a process's roles, persistence."""
+    WS = "workspace.raci-workspace.json"
+    app.open()
+    top = lambda: app.dialog().last
+    check("a new workspace has no workspace file yet", app.stored(WS) is None)
+    app.menu("More", "^People and shared roles")
+    app.pg.wait_for_timeout(300)
+    check("the dialog opens on People and says there is nobody", "No people yet" in top().inner_text(), top().inner_text()[:120])
+    app.pg.screenshot(path=str(SHOTS / "people-empty.png"))
+    top().get_by_role("tab", name=re.compile("^Shared roles")).click()
+    check("the open process's roles can be shared", top().get_by_role("button", name=re.compile("^Share its 3 roles")).is_enabled())
+    top().get_by_role("button", name=re.compile("^Share its 3 roles")).click()
+    app.pg.wait_for_timeout(200)
+    names = [i.input_value() for i in top().locator("input[aria-label^='Name of shared role']").all()]
+    check("sharing copies the process roles", names == ["AP Clerk", "Manager", "Counsel"], names)
+    check("sharing twice adds nothing", top().get_by_role("button", name=re.compile("^Share its 0 roles")).is_disabled())
+    app.pg.get_by_label("New shared role name").fill("Auditor")
+    app.pg.get_by_label("New shared role department").fill("Finance")
+    top().get_by_role("button", name="Add role").click()
+    check("a new shared role is added", "Auditor" in [i.input_value() for i in top().locator("input[aria-label^='Name of shared role']").all()])
+    check("and the process can take it", top().get_by_role("button", name=re.compile("^Add 1 shared role to it")).is_enabled())
+    top().get_by_role("button", name=re.compile("^Add 1 shared role to it")).click()
+    app.pg.wait_for_timeout(200)
+
+    top().get_by_role("tab", name=re.compile("^People")).click()
+    top().get_by_role("button", name="Add person").click()
+    app.pg.wait_for_timeout(200)
+    check("adding a person puts the cursor in their name", app.pg.evaluate("document.activeElement.id") == "f-person-name")
+    top().get_by_label("Name", exact=True).fill("Ana Costa")
+    top().get_by_label("Email").fill("ana@example.com")
+    top().get_by_label("Phone").fill("555 0100")
+    top().get_by_label("Job title").fill("AP lead")
+    top().get_by_label("Icon characters").fill("🦊")
+    top().locator(".role-checks").get_by_label("AP Clerk").check()
+    top().locator(".role-checks").get_by_label("Manager").check()
+    app.pg.wait_for_timeout(150)
+    check("the list shows the person's roles", "AP Clerk, Manager" in top().locator(".person-pick").first.inner_text(), top().locator(".person-pick").first.inner_text())
+    check("and the icon", "🦊" in top().locator(".person-pick .avatar").first.inner_text())
+    top().get_by_role("button", name="Add person").click()
+    app.pg.wait_for_timeout(200)
+    top().get_by_label("Name", exact=True).fill("Bo Lin")
+    check("a person without an icon shows initials", top().locator(".person-pick .avatar").nth(1).inner_text().strip() == "BL", top().locator(".person-pick .avatar").nth(1).inner_text())
+    top().locator(".role-checks").get_by_label("AP Clerk").check()
+    app.pg.screenshot(path=str(SHOTS / "people-filled.png"))
+    top().get_by_role("tab", name=re.compile("^Shared roles")).click()
+    check("each role counts its people", "2 people" in top().locator(".setup-row").first.inner_text() and "1 person" in top().locator(".setup-row").nth(1).inner_text(), top().locator(".setup-row").all_inner_texts())
+    app.pg.wait_for_function("document.querySelector('dialog[open] [role=status]').textContent.includes('Saved')", timeout=6000)
+    check("it saves by itself", "Saved" in top().locator("[role=status]").inner_text())
+    app.dialog().get_by_role("button", name="Done").click()
+    app.pg.wait_for_timeout(250)
+
+    ws = app.stored_doc(WS)
+    check("the workspace is one file at the root", ws is not None)
+    check("which matches the schema", valid_workspace(ws), ws)
+    check("it holds 4 roles and 2 people", ws and len(ws["roles"]) == 4 and len(ws["people"]) == 2, ws and (len(ws["roles"]), len(ws["people"])))
+    ana = ws["people"][0] if ws else {}
+    check("with the contact details and roles", ana.get("email") == "ana@example.com" and ana.get("phone") == "555 0100" and ana.get("icon") == "🦊" and ana.get("roles") == ["clerk", "mgr"], ana)
+    check("the process file still matches its schema", valid(app.doc()))
+    app.pg.keyboard.press("b") if not app.pg.locator(".explorer").count() else None
+    app.pg.wait_for_selector(".explorer .file-name")
+    listed = app.pg.locator(".explorer .file-name").all_inner_texts()
+    check("the workspace file is not listed with the processes", listed and not any("workspace" in n.lower() for n in listed), listed)
+
+    app.reload()
+    app.menu("More", "^People and shared roles")
+    app.pg.wait_for_timeout(400)
+    check("people are still there after a reload", top().locator(".person-pick").count() == 2, top().inner_text()[:100])
+    check("with their details", top().get_by_label("Email").input_value() == "ana@example.com")
+    top().get_by_role("button", name="Remove Ana Costa").click()
+    app.pg.wait_for_timeout(250)
+    top().get_by_role("button", name="Remove", exact=True).click()
+    app.pg.wait_for_timeout(250)
+    check("a person can be removed", top().locator(".person-pick").count() == 1)
+    top().get_by_role("tab", name=re.compile("^Shared roles")).click()
+    top().get_by_role("button", name="Remove AP Clerk").click()
+    app.pg.wait_for_timeout(250)
+    check("removing a role that people fill warns", "1 person fills" in top().inner_text(), top().inner_text()[:200])
+    top().get_by_role("button", name="Remove", exact=True).click()
+    app.pg.wait_for_timeout(300)
+    check("the role goes and the person stays", top().locator(".setup-row").count() == 3)
+    app.dialog().get_by_role("button", name="Done").click()
+    app.settle()
+    ws = app.stored_doc(WS)
+    check("the file follows, and still matches the schema", ws and valid_workspace(ws) and len(ws["people"]) == 1 and ws["people"][0]["roles"] == [], ws)
+    check("the process kept its own roles", len(app.doc()["roles"]) == 4)
+    check("no console errors", not app.errors, app.errors[:2])
 
 
 @section

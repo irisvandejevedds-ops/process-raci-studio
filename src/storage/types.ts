@@ -62,7 +62,9 @@ export const PROCESS_EXT = /\.raci\.json$/i
 export const IMPORT_EXT = /\.(md|markdown|mmd|mermaid|csv|tsv)$/i
 export const isProcessPath = (p: string) => PROCESS_EXT.test(p)
 export const isImportPath = (p: string) => IMPORT_EXT.test(p)
-export const isRelevantPath = (p: string) => isProcessPath(p) || isImportPath(p)
+export const WORKSPACE_EXT = /(^|\/)workspace\.raci-workspace\.json$/i
+export const isWorkspaceFile = (p: string) => WORKSPACE_EXT.test(p)
+export const isRelevantPath = (p: string) => isProcessPath(p) || isImportPath(p) || isWorkspaceFile(p)
 
 export function normalizePath(path: string): string {
   const parts = path.split('/').map((s) => s.trim()).filter((s) => s && s !== '.')

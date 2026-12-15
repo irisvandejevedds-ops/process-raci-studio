@@ -548,3 +548,24 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .drop-hint b { font-size: 1.05rem; }
 .drop-hint span { color: var(--muted); font-size: 0.88rem; }
 .drop-hint svg { color: var(--accent); }
+
+/* people and shared roles */
+.avatar { display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; color: #fff; font-weight: 650; flex: none; overflow: hidden; line-height: 1; }
+.avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.people { display: grid; grid-template-columns: minmax(180px, 0.8fr) minmax(260px, 1.6fr); gap: 16px; align-items: start; }
+.people-list { display: grid; gap: 8px; align-content: start; }
+.people-list .setup-list { margin: 0; }
+.person-pick { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 8px; align-items: center; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 8px; color: var(--ink); }
+.person-pick .avatar { grid-row: 1 / span 2; }
+.person-pick .person-name { font-weight: 600; }
+.person-pick .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person-pick:hover { border-color: var(--accent); }
+.person-pick.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.person-edit { display: grid; gap: 12px; }
+.person-head { display: flex; align-items: center; gap: 10px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.icon-field, .role-checks { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.icon-field legend, .role-checks legend { font-size: 0.85em; color: var(--muted); padding: 0 4px; }
+.role-checks { display: grid; gap: 4px; }
+@media (max-width: 720px) { .people { grid-template-columns: 1fr; } .form-grid { grid-template-columns: 1fr; } }
+.grow { flex: 1; min-width: 0; }
