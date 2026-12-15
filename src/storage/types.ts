@@ -64,7 +64,9 @@ export const isProcessPath = (p: string) => PROCESS_EXT.test(p)
 export const isImportPath = (p: string) => IMPORT_EXT.test(p)
 export const WORKSPACE_EXT = /(^|\/)workspace\.raci-workspace\.json$/i
 export const isWorkspaceFile = (p: string) => WORKSPACE_EXT.test(p)
-export const isRelevantPath = (p: string) => isProcessPath(p) || isImportPath(p) || isWorkspaceFile(p)
+export const HISTORY_FILE_EXT = /\.raci-history\.json$/i
+export const isHistoryFile = (p: string) => HISTORY_FILE_EXT.test(p)
+export const isRelevantPath = (p: string) => isProcessPath(p) || isImportPath(p) || isWorkspaceFile(p) || isHistoryFile(p)
 
 export function normalizePath(path: string): string {
   const parts = path.split('/').map((s) => s.trim()).filter((s) => s && s !== '.')
