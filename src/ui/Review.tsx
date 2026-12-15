@@ -1,6 +1,7 @@
 // The review copy: processes baked into the page, read only, where a reviewer adds comments and sends them back.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
+import { openCount } from '../comments'
 import { bundleText, collectReview, buildReviewFile, makeBundle, parseBundle, type ReviewBundle } from '../comments'
 import { lettersFor, slug } from '../model'
 import { SettingsProvider, useSettings } from '../settings'
@@ -107,6 +108,23 @@ export function ReviewExportDialog(props: { load(): Promise<{ path: string; file
 
 const saveKey = (id: string) => `review.${id}`
 
+/** The processes as an outline: the ones nothing opens at the top, and under each the processes its steps open. */
+export function outline(files: ProcessFile[]): { index: number; depth: number }[] {
+  const at = new Map(files.map((f, i) => [f.id, i]))
+  const opened = new Set(files.flatMap((f) => f.nodes.map((n) => n.opens).filter((x): x is string => !!x && at.has(x) && x !== f.id)))
+  const out: { index: number; depth: number }[] = []
+  const seen = new Set<number>()
+  const walk = (i: number, depth: number) => {
+    if (seen.has(i)) return
+    seen.add(i)
+    out.push({ index: i, depth })
+    for (const n of files[i].nodes) if (n.opens && at.has(n.opens)) walk(at.get(n.opens)!, depth + 1)
+  }
+  files.forEach((f, i) => { if (!opened.has(f.id)) walk(i, 0) })
+  files.forEach((_, i) => walk(i, 0))
+  return out
+}
+
 function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
   const kit = useKit()
   const { settings, set } = useSettings()
@@ -123,8 +141,10 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
   const [note, setNote] = useState(!!bundle.note)
   const [trail, setTrail] = useState<number[]>([])
   const [register, setRegister] = useState(false)
+  const [nav, setNav] = useState(() => window.innerWidth > 860)
   const file = files[at] ?? files[0]
   const processNames = useMemo(() => new Map(files.map((f) => [f.id, f.name ?? f.id])), [files])
+  const tree = useMemo(() => outline(files), [files])
   const rows = useMemo(() => recordsOf(files.map((f) => ({ file: f }))), [files])
   // go to another process (a step that opens it, or a document in the register), and remember where we came from
   const goTo = (id: string, stepId?: string) => {
@@ -179,13 +199,8 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
     <div className="review-app">
       <header className="bar">
         <b className="review-title">{bundle.title}</b>
-        {files.length > 1
-          ? (
-            <select aria-label="Process" value={at} onChange={(e) => (setTrail([]), setRegister(false), setAt(Number(e.target.value)), setSelection(null))}>
-              {files.map((f, i) => <option key={f.id} value={i}>{f.name ?? f.id}</option>)}
-            </select>
-          )
-          : <span>{file.name ?? file.id}</span>}
+        {files.length > 1 && <button className="btn" aria-pressed={nav} aria-label="Show the list of processes" onClick={() => setNav((v) => !v)}><Icon name="menu" size={16} /> Processes</button>}
+        <span className="review-current">{file.name ?? file.id}</span>
         {trail.length > 0 && <button className="btn" onClick={back}>← Back to {files[trail[trail.length - 1]]?.name ?? 'previous'}</button>}
         <span className="spacer" />
         {rows.length > 0 && <button className="btn" aria-pressed={register} onClick={() => (setRegister((v) => !v), setSelection(null))}><Icon name="doc" size={16} /> Documents ({rows.length})</button>}
@@ -197,7 +212,21 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
           <button className="icon-btn small" aria-label="Dismiss" onClick={() => setNote(false)}><Icon name="close" size={14} /></button>
         </div>
       )}
-      <div className="review-main">
+      <div className={`review-main${nav && files.length > 1 ? ' with-nav' : ''}`}>
+        {nav && files.length > 1 && (
+          <nav className="review-nav" aria-label="Processes">
+            {tree.map(({ index, depth }) => {
+              const f = files[index]
+              const open = openCount(f.comments) + f.nodes.reduce((n, s) => n + openCount(s.comments), 0) + f.edges.reduce((n, e) => n + openCount(e.comments), 0)
+              return (
+                <button key={f.id} className={`nav-item${index === at && !register ? ' current' : ''}`} style={{ paddingLeft: 10 + depth * 16 }} aria-current={index === at ? 'page' : undefined} onClick={() => (index !== at && setTrail((t) => [...t, at]), setAt(index), setRegister(false), setSelection(null), !wide && setNav(false))}>
+                  <span>{f.name ?? f.id}</span>
+                  {open > 0 && <i className="count" title="Your open comments">{open}</i>}
+                </button>
+              )
+            })}
+          </nav>
+        )}
         <div className="review-canvas">
           <Canvas
             ref={undefined}

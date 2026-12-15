@@ -114,7 +114,7 @@ interface LaneData extends Record<string, unknown> { name: string; odd: boolean;
 const LaneNode = memo(function LaneNode({ data }: NodeProps<Node<LaneData>>) {
   return (
     <div className={`lane${data.odd ? ' odd' : ''}${data.drop ? ' drop' : ''}`} style={data.color ? ({ '--lane-color': data.color } as React.CSSProperties) : undefined}>
-      <span className="lane-name">{data.name}</span>
+      <span className="lane-name" title={data.name}>{data.name}</span>
     </div>
   )
 })

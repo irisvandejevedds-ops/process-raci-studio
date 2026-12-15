@@ -269,7 +269,7 @@ dialog.dlg[open] { display: flex; }
 .lane::before { content: ''; position: absolute; inset: 0; background: var(--lane-color, transparent); opacity: 0.07; pointer-events: none; }
 .lane.drop { outline: 2px dashed var(--accent); outline-offset: -3px; }
 .lane.drop::before { background: var(--accent); opacity: 0.1; }
-.lane-name { width: 40px; flex: none; position: relative; writing-mode: vertical-rl; transform: rotate(180deg); text-align: center; font: 650 12px var(--font); letter-spacing: 0.02em; color: var(--ink); background: color-mix(in srgb, var(--lane-color, var(--muted)) 24%, var(--surface)); border-left: 1px solid var(--line); padding: 8px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lane-name { width: 40px; flex: none; position: relative; writing-mode: vertical-rl; transform: rotate(180deg); text-align: center; font: 650 11.5px/1.2 var(--font); letter-spacing: 0.01em; pointer-events: auto; cursor: default; color: var(--ink); background: color-mix(in srgb, var(--lane-color, var(--muted)) 24%, var(--surface)); border-left: 1px solid var(--line); padding: 8px 0; overflow: hidden; text-overflow: ellipsis; white-space: normal; overflow-wrap: anywhere; display: flex; align-items: center; justify-content: center; }
 
 .step {
   position: relative; width: 136px; height: 58px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
@@ -572,7 +572,7 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .review-app .spacer { flex: 1; }
 .review-title { font-size: 1.05rem; }
 .review-note { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; padding: 8px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--line-soft); }
-.review-main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); min-height: 0; }
+.review-main { flex: 1; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); min-height: 0; }
 .review-canvas { position: relative; min-height: 0; min-width: 0; height: 100%; }
 .review-canvas > div { height: 100%; }
 .review-panel { overflow: auto; border-left: 1px solid var(--line); background: var(--surface); width: auto !important; }
@@ -581,6 +581,13 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .review-app .step-add { display: none; }
 /* the dots must stay in the layout or the links cannot find where to start; they are only made invisible */
 .review-app .react-flow__handle { opacity: 0; pointer-events: none; }
+@media (min-width: 861px) { .review-main.with-nav { grid-template-columns: 230px minmax(0, 1fr) 380px; } }
+.review-nav { overflow: auto; background: var(--surface); border-right: 1px solid var(--line); padding: 8px 0; display: flex; flex-direction: column; }
+.nav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; padding: 7px 10px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 0.92rem; cursor: pointer; border-left: 3px solid transparent; }
+.nav-item:hover { background: var(--accent-soft); }
+.nav-item.current { background: var(--accent-soft); border-left-color: var(--accent); font-weight: 650; }
+.review-current { font-weight: 600; }
+@media (max-width: 860px) { .review-nav { position: absolute; z-index: 20; top: 0; left: 0; bottom: 0; width: min(280px, 85%); box-shadow: 0 6px 24px rgba(0,0,0,.25); } }
 @media (max-width: 860px) { .review-main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 55fr) minmax(0, 45fr); } .review-panel { border-left: 0; border-top: 1px solid var(--line); } }
 .review-meta { margin: 0; display: grid; gap: 2px; font-size: 0.9rem; }
 .review-meta div { display: flex; gap: 8px; }
@@ -589,7 +596,7 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 
 /* ---- document blocks and steps that open another process ---- */
 .step-label svg { vertical-align: -2px; opacity: 0.7; }
-.step-opens { position: absolute; z-index: 2; bottom: -9px; left: 6px; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 0; background: var(--ink); color: var(--surface); box-shadow: 0 0 0 2px var(--canvas); cursor: pointer; }
+.step-opens { position: absolute; z-index: 2; top: -9px; left: -9px; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 0; background: var(--ink); color: var(--surface); box-shadow: 0 0 0 2px var(--canvas); cursor: pointer; }
 .step-opens:disabled { opacity: 0.35; cursor: default; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip { min-height: 26px; padding: 0 9px; border-radius: 13px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 0.88rem; }
