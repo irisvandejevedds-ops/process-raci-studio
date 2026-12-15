@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import sample from '../../src/sample.raci.json'
+import { parseCsv } from '../../src/codecs/csv'
 import { parseProcess, serialize, type ProcessFile } from '../../src/model'
 import {
   addComment, allComments, applyImport, buildReviewFile, collectReview, isReviewText, makeComment, parseReview, planImport,
@@ -87,4 +88,30 @@ test('a comment about a RACI or a record keeps that through the file and the imp
   const gone = { ...f, nodes: f.nodes.filter((n) => n.id !== step.id), edges: [] }
   const orphan = applyImport(gone, planImport(back, [{ path: 'a.raci.json', file: gone }]))
   assert.equal(orphan.comments?.[0].about, undefined)
+})
+
+test('the comments CSV has a row per comment, and the all-process board has one header', async () => {
+  const { toCommentsCsv } = await import('../../src/codecs/commentsCsv')
+  const { toBoardCsvAll } = await import('../../src/codecs/board')
+  const f = structuredClone(sample) as ProcessFile
+  const step = f.nodes.find((n) => n.type === 'task')!
+  const withC = addComment(addComment(f, { kind: 'step', id: step.id }, { ...makeComment('Dana', 'Add "Consulted", please'), about: 'raci' as const }), { kind: 'process' }, makeComment('Dana', 'Whole thing'))
+  const rows = parseCsv(toCommentsCsv([withC]).text)
+  assert.equal(rows.length, 3)
+  assert.deepEqual(rows[0].slice(0, 4), ['Name', 'Process', 'On', 'About'])
+  assert.ok(rows.some((r) => r[3] === 'RACI' && r[7] === 'Add "Consulted", please'))
+  const b = parseCsv(toBoardCsvAll([f, { ...f, id: 'other', name: 'Other' }]).text)
+  assert.equal(b.filter((r) => r[0] === 'Name').length, 1)
+  assert.ok(b.some((r) => r[1] === 'Other'))
+})
+
+test('the sign-off page lists the accountable roles and a stable fingerprint', async () => {
+  const { toReport, fingerprint } = await import('../../src/codecs/report')
+  const f = structuredClone(sample) as ProcessFile
+  const html = toReport(f, { signoff: true }).text
+  assert.match(html, /<h2>Approval<\/h2>/)
+  assert.ok(html.includes(fingerprint(f)))
+  assert.equal(fingerprint(f), fingerprint(structuredClone(f)))
+  assert.notEqual(fingerprint(f), fingerprint({ ...f, name: 'Changed' }))
+  assert.doesNotMatch(toReport(f).text, /Approval/)
 })

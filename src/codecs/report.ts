@@ -1,6 +1,6 @@
 // A standalone web page of the process: the diagram, who does what, and the step details.
 // It has no scripts and loads nothing, so it opens anywhere, prints well and can be mailed or kept in a wiki.
-import { flowOrder } from '../model'
+import { flowOrder, serialize } from '../model'
 import { LETTERS, hasRaci, type Letter, type ProcessFile, type Role, type Step } from '../types'
 import type { ExportResult } from './csv'
 import { toSvg } from './svg'
@@ -12,6 +12,40 @@ export interface ReportOptions {
   details?: boolean
   /** shown under the title, for example 2026-12-14 */
   date?: string
+  /** end with an approval page: one signature line per stakeholder */
+  signoff?: boolean
+  /** who signs: the accountable roles, or every role that takes part */
+  signers?: 'accountable' | 'all'
+}
+
+/** A short fingerprint of the process, so a signed copy can be matched to the exact version that was approved. */
+export function fingerprint(file: ProcessFile): string {
+  const s = serialize(file)
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 2654435761)
+    h2 = Math.imul(h2 ^ c, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return ((h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0')).toUpperCase()
+}
+
+function signoff(file: ProcessFile, who: 'accountable' | 'all', date?: string): string {
+  const steps = flowOrder(file).filter(hasRaci)
+  const signers = file.roles.filter((r) => steps.some((s) => (who === 'all' ? ORDER : (['A'] as Letter[])).some((l) => s.raci?.[l]?.includes(r.id))))
+  const rows = signers.length
+    ? signers.map((r) => `<tr><th scope="row">${esc(r.name)}${r.department ? `<small>${esc(r.department)}</small>` : ''}</th><td></td><td></td><td></td></tr>`).join('\n')
+    : '<tr><th scope="row">&nbsp;</th><td></td><td></td><td></td></tr>'
+  return `<section class="signoff">
+<h2>Approval</h2>
+<p>By signing, each stakeholder confirms that they have read <b>${esc(file.name || file.id)}</b> and accept the responsibilities shown for their role.</p>
+<p class="meta">Version fingerprint <b>${fingerprint(file)}</b>${date ? ` · prepared ${esc(date)}` : ''}. Any later change to the process changes this fingerprint.</p>
+<table class="sign"><thead><tr><th scope="col">Role</th><th scope="col">Name (printed)</th><th scope="col">Signature</th><th scope="col">Date</th></tr></thead><tbody>
+${rows}
+</tbody></table>
+</section>`
 }
 
 const NAMES: Record<Letter, string> = { R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' }
@@ -57,7 +91,10 @@ td.c{text-align:center;white-space:nowrap}
 .roles dd{margin:0}
 .none{color:#576573;font-size:14px;margin:6px 0 0}
 .empty{color:#576573}
+table.sign th,table.sign td{padding:22px 10px 8px}table.sign td{border-bottom:1px solid #17212b;width:22%}table.sign thead th{padding:7px 10px}
+.signoff{margin-top:36px}
 @media print{
+.signoff{break-before:page;break-inside:avoid}
 body{font-size:12px}
 main{max-width:none;padding:0}
 h2{break-after:avoid}
@@ -154,6 +191,7 @@ export function toReport(file: ProcessFile, opts: ReportOptions = {}): ExportRes
     parts.push('<h2>Steps</h2>')
     parts.push(details(file, laneName))
   }
+  if (opts.signoff) parts.push(signoff(file, opts.signers ?? 'accountable', opts.date))
   parts.push('</main>', '</body>', '</html>', '')
   return { text: parts.join('\n'), warnings: [] }
 }

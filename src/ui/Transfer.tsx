@@ -172,22 +172,26 @@ export function ImportDialog(props: {
 
 const DELIMS = [[',', 'Comma'], [';', 'Semicolon'], ['\t', 'Tab']] as const
 
-export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(): void }) {
+export function ExportDialog(props: { file: ProcessFile; path?: string; /** every process in the workspace, for exports that can cover them all */ all?: ProcessFile[]; onClose(): void }) {
   const { file } = props
   const kit = useKit()
   const [format, setFormat] = useState<ExportFormat>('json')
-  const [opts, setOpts] = useState<Required<ExportOptions>>({
+  const [scope, setScope] = useState<'this' | 'all'>('this')
+  const [opts, setOpts] = useState<Required<Omit<ExportOptions, 'files' | 'resolved'>>>({
     markdown: { extras: true },
     csv: { delimiter: ',', roleIds: false, allSteps: false, lane: true, details: true },
     board: { group: 'lane', milestones: false, people: true, dependsOn: true, status: true, details: true, stepId: false, delimiter: ',' },
     svg: { theme: 'light', title: true },
-    report: { byRole: true, details: true },
+    report: { byRole: true, details: true, signoff: false, signers: 'accountable' },
   })
+  const [resolved, setResolved] = useState(true)
+  const many = (props.all?.length ?? 0) > 1
+  const files = scope === 'all' && props.all ? props.all : [file]
   const [scale, setScale] = useState(2)
   const info = EXPORT_FORMATS.find((f) => f.id === format)!
   const base = (props.path?.split('/').pop() ?? '').replace(/\.raci\.json$/i, '') || slug(file.name ?? file.id, 'process')
-  const fileName = format === 'json' ? `${base}.raci.json` : format === 'csv' ? `${base}-raci.csv` : format === 'board' ? `${base}-board.csv` : format === 'report' ? `${base}-report.html` : `${base}${info.ext}`
-  const patch = <K extends keyof ExportOptions>(k: K, v: Partial<NonNullable<ExportOptions[K]>>) => setOpts((o) => ({ ...o, [k]: { ...o[k], ...v } }))
+  const fileName = format === 'json' ? `${base}.raci.json` : format === 'csv' ? `${base}-raci.csv` : format === 'board' ? `${scope === 'all' && many ? 'all-processes' : base}-board.csv` : format === 'comments' ? `${scope === 'all' && many ? 'all-processes' : base}-comments.csv` : format === 'report' ? (opts.report.signoff ? `${base}-signoff.html` : `${base}-report.html`) : `${base}${info.ext}`
+  const patch = <K extends 'markdown' | 'csv' | 'board' | 'svg' | 'report'>(k: K, v: Partial<NonNullable<ExportOptions[K]>>) => setOpts((o) => ({ ...o, [k]: { ...o[k], ...v } }))
 
   const out = useMemo(() => {
     try {
@@ -201,11 +205,11 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
         const s = toSvg(file, opts.svg)
         return { text: s.text, bytes: undefined, warnings: [] as string[], width: s.width, height: s.height }
       }
-      return { ...exportText(file, format, format === 'report' ? { ...opts, report: { ...opts.report, date: today() } } : opts), bytes: undefined, width: 0, height: 0 }
+      return { ...exportText(file, format, { ...opts, files, resolved, ...(format === 'report' ? { report: { ...opts.report, date: today() } } : {}) }), bytes: undefined, width: 0, height: 0 }
     } catch (e) {
       return { text: '', bytes: undefined, warnings: [(e as Error).message], width: 0, height: 0 }
     }
-  }, [file, format, opts])
+  }, [file, format, opts, files, resolved])
   const image = format === 'svg' || format === 'png' || format === 'vsdx'
   const isText = format !== 'png' && format !== 'vsdx'
   // inside another page (a preview, an embed) the browser often refuses downloads, so Copy matters more
@@ -241,7 +245,7 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
         <>
           <button className="btn" onClick={props.onClose}>Close</button>
           {isText && (!image || embedded) && <button className="btn" onClick={() => void copy()}><Icon name="copy" size={15} /> Copy</button>}
-          {format === 'report' && !embedded && <button className="btn" onClick={() => void print()}><Icon name="print" size={15} /> Print or save as PDF</button>}
+          {format === 'report' && !embedded && <button className="btn" onClick={() => void print()}><Icon name="print" size={15} /> {opts.report.signoff ? 'Save as PDF to sign' : 'Print or save as PDF'}</button>}
           <button className="btn primary" onClick={() => void save()}><Icon name="download" size={15} /> Download {fileName}</button>
         </>
       }
@@ -265,6 +269,8 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
               <>
                 <Switch checked={opts.report.byRole !== false} onChange={(byRole) => patch('report', { byRole })} label="List each role's steps" help="A short card per role: what it is responsible for, accountable for, and so on." />
                 <Switch checked={opts.report.details !== false} onChange={(details) => patch('report', { details })} label="A table of every step" help="With its lane, description, time limit and notes." />
+                <Switch checked={!!opts.report.signoff} onChange={(signoff) => patch('report', { signoff })} label="Approval page for signatures" help="A last page with a signature line for each stakeholder and a version fingerprint. Choose Save as PDF in the print window, then send the PDF for e-signing." />
+                {opts.report.signoff && <Row label="Who signs"><Seg label="Who signs" value={opts.report.signers ?? 'accountable'} onChange={(signers) => patch('report', { signers })} options={[['accountable', 'Accountable roles'], ['all', 'Every role']]} /></Row>}
               </>
             )}
             {format === 'markdown' && <Switch checked={!!opts.markdown.extras} onChange={(extras) => patch('markdown', { extras })} label="Keep the layout and extra fields in a hidden comment" help="So the note can be opened here again without losing anything." />}
@@ -277,6 +283,8 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
                 <Switch checked={!!opts.csv.details} onChange={(details) => patch('csv', { details })} label="Description, time limit and notes columns" />
               </>
             )}
+            {(format === 'board' || format === 'comments') && many && <Row label="Covers"><Seg label="Covers" value={scope} onChange={(v) => setScope(v as 'this' | 'all')} options={[['this', 'This process'], ['all', `All ${props.all!.length} processes`]]} /></Row>}
+            {format === 'comments' && <Switch checked={resolved} onChange={setResolved} label="Include resolved comments" />}
             {format === 'board' && (
               <>
                 <Row label="Group by"><Seg label="Group by" value={opts.board.group ?? 'lane'} onChange={(group) => patch('board', { group })} options={[['lane', 'Lane'], ['process', 'Process'], ['none', 'Nothing']]} /></Row>

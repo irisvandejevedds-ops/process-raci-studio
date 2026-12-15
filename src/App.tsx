@@ -940,7 +940,7 @@ function Shell() {
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === 'export' && <ExportDialog file={file} path={s.path} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'export' && <ExportDialog file={file} path={s.path} all={procs.map((p) => p.file)} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'github' && <GitHubDialog prefill={dialog.prefill} onConnect={s.connectGitHub} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'setup' && <SetupDialog file={file} tab={dialog.tab} onEdit={edit} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'settings' && <SettingsDialog settings={settings} section={dialog.section} onChange={set} onReset={reset} onClose={() => setDialog(null)} />}
