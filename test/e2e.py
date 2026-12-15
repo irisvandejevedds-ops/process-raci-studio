@@ -1188,6 +1188,8 @@ def setup(app):
 
     open_dlg("Roles")
     app.pg.screenshot(path=str(SHOTS / "setup-roles.png"))
+    stray = lambda: app.pg.evaluate("""() => [...document.querySelectorAll('.tabs, dialog[open] *')].filter((el) => { const cs = getComputedStyle(el); return (/(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight) || (/(auto|scroll)/.test(cs.overflowX) && el.scrollWidth > el.clientWidth) }).map((el) => el.className)""")
+    check("no scrollbar appears for no reason in the dialog or the tab strips", stray() == [], stray())
     check("roles are listed in column order", [i.input_value() for i in app.dialog().locator("input[aria-label^='Name of role']").all()] == ["AP Clerk", "Manager", "Counsel"])
     check("each shows how many steps it is used on", "3 steps" in app.dialog().locator(".setup-row").nth(1).inner_text() and "1 step" in app.dialog().locator(".setup-row").nth(2).inner_text(), app.dialog().locator(".setup-row").all_inner_texts())
     app.pg.get_by_label("New role name").fill("Auditor")

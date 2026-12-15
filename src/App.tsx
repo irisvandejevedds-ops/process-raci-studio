@@ -411,7 +411,7 @@ function Shell() {
     { id: 'tidy', label: 'Tidy the layout', icon: 'sparkles', disabled: !open, words: 'arrange organise clean', run: doTidy },
     { id: 'fit', label: 'Fit the diagram in the window', hint: 'F', icon: 'fit', disabled: !open, words: 'zoom', run: () => canvas.current?.fit() },
     { id: 'roles', label: 'Roles…', icon: 'users', disabled: !open, words: 'people columns', run: () => setDialog({ kind: 'setup', tab: 'roles' }) },
-    { id: 'people', label: 'People and shared roles…', icon: 'users', words: 'team contact email phone icon workspace who fills role', run: () => setDialog({ kind: 'people' }) },
+    { id: 'people', label: 'People and shared roles…', icon: 'person', words: 'team contact email phone icon workspace who fills role', run: () => setDialog({ kind: 'people' }) },
     { id: 'lanes', label: 'Lanes…', icon: 'rows', disabled: !open, words: 'swimlanes departments', run: () => setDialog({ kind: 'setup', tab: 'lanes' }) },
     { id: 'info', label: 'About this process…', icon: 'file', disabled: !open, words: 'name description rename', run: () => setDialog({ kind: 'info' }) },
     { id: 'tab-matrix', label: 'Show the RACI table', icon: 'matrix', disabled: !open, run: () => showPanel('matrix') },
@@ -576,7 +576,7 @@ function Shell() {
         { label: 'Fit the diagram in the window', icon: 'fit', disabled: !open, onSelect: () => canvas.current?.fit() },
         { label: 'Tidy the layout', icon: 'sparkles', disabled: !open, onSelect: doTidy },
         { label: 'Roles and lanes…', icon: 'users', disabled: !open, onSelect: () => setDialog({ kind: 'setup' }) },
-        { label: 'People and shared roles…', icon: 'users', onSelect: () => setDialog({ kind: 'people' }) },
+        { label: 'People and shared roles…', icon: 'person', onSelect: () => setDialog({ kind: 'people' }) },
         'sep',
       ]
   const moreItems: MenuItem[] = [
@@ -712,7 +712,7 @@ function Shell() {
               <span className="show-narrow-inline">{problemCount || ''}</span>
             </button>
             <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'setup' })} title="Roles and lanes"><Icon name="users" size={16} /><span className="lbl">Roles and lanes</span></button>
-            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'people' })} title="People and shared roles"><Icon name="users" size={16} /><span className="lbl">People</span></button>
+            <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'people' })} title="People and shared roles"><Icon name="person" size={16} /><span className="lbl">People</span></button>
             <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'import' })} title="Import a table, a Mermaid diagram, a Visio drawing or a process file"><Icon name="upload" size={16} /><span className="lbl">Import</span></button>
             <button className="btn hide-narrow" onClick={() => setDialog({ kind: 'export' })} title="Export a picture, a table, a board file or the process"><Icon name="download" size={16} /><span className="lbl">Export</span></button>
             <button className="btn primary" disabled={s.readOnly || (!s.dirty && !s.isNew)} onClick={() => void s.save()} title="Save (Ctrl+S)"><Icon name="save" size={16} /><span>{s.adapter?.autosave ? 'Save' : 'Commit'}</span></button>

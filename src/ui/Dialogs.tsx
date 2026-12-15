@@ -1,7 +1,8 @@
 // Settings, new process, process details and help.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { setProcessInfo, type ProcessFile } from '../model'
-import { ACCENTS, type Accent, type Settings } from '../settings'
+import { ACCENTS, activeMode, type Accent, type Settings } from '../settings'
+import { presetById } from '../theme'
 import type { Template } from '../templates'
 import { TEMPLATES } from '../templates'
 import { RULES, ruleOn } from '../validate'
@@ -39,6 +40,17 @@ export const Row = (props: { label: string; children: ReactNode }) => (
 
 // ---- settings ----
 
+/** True when the colour set, or a colour picked by hand, decides the accent instead of the six swatches. */
+const accentOverridden = (s: Settings) => {
+  const mode = activeMode(s.theme)
+  return !!presetById(s.palette)[mode].accent || 'accent' in s.colors[mode]
+}
+const omit = (o: Record<string, string>, key: string) => {
+  const rest = { ...o }
+  delete rest[key]
+  return rest
+}
+
 export function SettingsDialog(props: { settings: Settings; onChange(patch: Partial<Settings>): void; onReset(): void; section?: 'checks'; onClose(): void }) {
   const { settings: s, onChange: set } = props
   const checks = useRef<HTMLElement>(null)
@@ -56,6 +68,7 @@ export function SettingsDialog(props: { settings: Settings; onChange(patch: Part
               <button key={a} role="radio" aria-checked={s.accent === a} aria-label={a} className={`swatch ${a}${s.accent === a ? ' on' : ''}`} onClick={() => set({ accent: a })}>{s.accent === a && <Icon name="check" size={14} />}</button>
             ))}
           </div>
+          {accentOverridden(s) && <p className="hint">Not in use: the colour set or a colour you picked sets the accent. <button className="link" onClick={() => set({ palette: 'studio', colors: { ...s.colors, [activeMode(s.theme)]: omit(s.colors[activeMode(s.theme)], 'accent') } })}>Use these swatches</button></p>}
         </Row>
         <LookRows s={s} set={set} />
         <ColorEditor s={s} set={set} />
