@@ -1550,7 +1550,7 @@ def people(app):
     app.open()
     top = lambda: app.dialog().last
     check("a new workspace has no workspace file yet", app.stored(WS) is None)
-    app.menu("More", "^People and shared roles")
+    app.pg.locator("header .btn", has_text="People").click()
     app.pg.wait_for_timeout(300)
     check("the dialog opens on People and says there is nobody", "No people yet" in top().inner_text(), top().inner_text()[:120])
     app.pg.screenshot(path=str(SHOTS / "people-empty.png"))
@@ -1609,7 +1609,7 @@ def people(app):
     check("the workspace file is not listed with the processes", listed and not any("workspace" in n.lower() for n in listed), listed)
 
     app.reload()
-    app.menu("More", "^People and shared roles")
+    app.pg.locator("header .btn", has_text="People").click()
     app.pg.wait_for_timeout(400)
     check("people are still there after a reload", top().locator(".person-pick").count() == 2, top().inner_text()[:100])
     check("with their details", top().get_by_label("Email").input_value() == "ana@example.com")
@@ -1655,7 +1655,10 @@ def a11y(app):
     app.key("b")
     for label, item in (("Settings", "^Settings"), ("Roles and lanes", "^Roles and lanes"), ("About", "^About this process"), ("Help", "^Help")):
         def go(label=label, item=item):
-            app.menu("More", item)
+            if label == "Roles and lanes":  # on a wide screen it is a toolbar button, not in the More menu
+                app.pg.locator("header .btn", has_text="Roles and lanes").click()
+            else:
+                app.menu("More", item)
             app.pg.wait_for_timeout(200)
         visit(f"the {label} dialog", go)
         for tb in app.dialog().get_by_role("tab").all():
@@ -1726,7 +1729,7 @@ def dark(app):
     app.tab("Details")
     app.pick("check")
     app.pg.screenshot(path=str(SHOTS / "dark-details.png"))
-    app.menu("More", "^Roles and lanes")
+    app.pg.locator("header .btn", has_text="Roles and lanes").click()
     app.pg.screenshot(path=str(SHOTS / "dark-setup.png"))
     app.key("Escape")
     app.pg.wait_for_timeout(200)

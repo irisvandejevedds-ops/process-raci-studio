@@ -574,6 +574,9 @@ function Shell() {
         { label: 'Export…', icon: 'download', disabled: !open, onSelect: () => setDialog({ kind: 'export' }) },
         { label: 'Add a decision', icon: 'plus', disabled: !open, onSelect: () => addAfter(undefined, 'decision') },
         { label: 'Fit the diagram in the window', icon: 'fit', disabled: !open, onSelect: () => canvas.current?.fit() },
+        { label: 'Tidy the layout', icon: 'sparkles', disabled: !open, onSelect: doTidy },
+        { label: 'Roles and lanes…', icon: 'users', disabled: !open, onSelect: () => setDialog({ kind: 'setup' }) },
+        { label: 'People and shared roles…', icon: 'users', onSelect: () => setDialog({ kind: 'people' }) },
         'sep',
       ]
   const moreItems: MenuItem[] = [
@@ -581,9 +584,6 @@ function Shell() {
     { label: 'Save as…', icon: 'save', hint: 'Ctrl+Shift+S', disabled: !open, onSelect: () => void s.saveAs() },
     { label: 'Discard changes since the last save', icon: 'undo', disabled: !open || s.isNew || !s.dirty, onSelect: () => void s.revert() },
     { label: 'About this process…', icon: 'file', disabled: !open, onSelect: () => setDialog({ kind: 'info' }) },
-    { label: 'Roles and lanes…', icon: 'users', disabled: !open, onSelect: () => setDialog({ kind: 'setup' }) },
-    { label: 'People and shared roles…', icon: 'users', onSelect: () => setDialog({ kind: 'people' }) },
-    { label: 'Tidy the layout', icon: 'sparkles', disabled: !open, onSelect: doTidy },
     { label: 'Close this process', icon: 'close', disabled: !open, onSelect: () => void s.closeDoc() },
     'sep',
     { label: 'Settings…', icon: 'sliders', onSelect: () => setDialog({ kind: 'settings' }) },
@@ -724,7 +724,7 @@ function Shell() {
             <button className="btn" onClick={() => setDialog({ kind: 'import' })}><Icon name="upload" size={16} /><span className="hide-narrow">Import</span></button>
           </>
         )}
-        <Menu label="More" icon="more" items={moreItems} align="end" />
+        <Menu label="More" icon="more" items={moreItems} align="end" className="icon-btn more-btn" />
         {open && <button className="icon-btn" aria-label={panelOn ? 'Hide the side panel' : 'Show the side panel'} aria-pressed={panelOn} title="Side panel (M)" onClick={() => set({ panel: !panelOn })}><Icon name="panel" /></button>}
       </header>
 

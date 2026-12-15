@@ -592,3 +592,7 @@ details.colors > summary { cursor: pointer; padding: 8px 10px; font-weight: 600;
 .color-field input[type='color'] { width: 34px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); background: none; cursor: pointer; }
 .color-field .hex { font-family: var(--mono); font-size: 0.85rem; padding: 4px 6px; min-height: 0; height: 28px; }
 .color-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* the three dots: drawn as dots by a zero-length stroke, so they need weight and the main text colour */
+.icon-btn.more-btn { color: var(--ink); }
+.icon-btn.more-btn svg { stroke-width: 3.6; }
