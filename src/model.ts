@@ -537,11 +537,11 @@ export const raciSteps = (file: ProcessFile) => file.nodes.filter(hasRaci)
 // ---- files ----
 
 const KEYS = {
-  file: ['$schema', 'schemaVersion', 'id', 'name', 'description', 'roles', 'lanes', 'nodes', 'edges', 'metadata'],
+  file: ['$schema', 'schemaVersion', 'id', 'name', 'description', 'roles', 'lanes', 'nodes', 'edges', 'comments', 'metadata'],
   role: ['id', 'name', 'department', 'metadata'],
   lane: ['id', 'name', 'roles', 'metadata'],
-  node: ['id', 'type', 'label', 'lane', 'position', 'description', 'sla', 'notes', 'raci', 'metadata'],
-  edge: ['id', 'source', 'target', 'label', 'condition', 'metadata'],
+  node: ['id', 'type', 'label', 'lane', 'position', 'description', 'sla', 'notes', 'raci', 'comments', 'metadata'],
+  edge: ['id', 'source', 'target', 'label', 'condition', 'comments', 'metadata'],
 }
 
 function ordered(o: object, keys: string[]): Record<string, unknown> {
@@ -583,6 +583,16 @@ export function shapeProblems(data: unknown): string[] {
   id(data.id, 'The process')
   for (const key of ['roles', 'nodes', 'edges'] as const) if (!Array.isArray(data[key])) out.push(`"${key}" must be a list`)
   if (data.lanes !== undefined && !Array.isArray(data.lanes)) out.push('"lanes" must be a list')
+  const commentProblems = (v: unknown, what: string) => {
+    if (v === undefined) return
+    if (!Array.isArray(v)) return void out.push(`${what} comments must be a list`)
+    for (const c of v) {
+      if (!isObj(c) || typeof c.id !== 'string' || typeof c.text !== 'string' || typeof c.author !== 'string' || typeof c.at !== 'string' || (c.resolved !== undefined && typeof c.resolved !== 'boolean')) {
+        return void out.push(`${what} has a comment that needs an id, author, at, and text`)
+      }
+    }
+  }
+  commentProblems(data.comments, 'The process')
   const list = (key: string) => (Array.isArray(data[key]) ? (data[key] as unknown[]) : [])
   list('roles').forEach((r, i) => {
     if (!isObj(r)) return void out.push(`Role ${i + 1} is not an object`)
@@ -604,6 +614,7 @@ export function shapeProblems(data: unknown): string[] {
     if (n.lane !== undefined && typeof n.lane !== 'string') out.push(`${name} lane must be a lane id`)
     if (n.position !== undefined && !(isObj(n.position) && typeof n.position.x === 'number' && typeof n.position.y === 'number')) out.push(`${name} position must be {x, y} numbers`)
     for (const k of ['description', 'sla', 'notes']) if (n[k] !== undefined && typeof n[k] !== 'string') out.push(`${name} ${k} must be text`)
+    commentProblems(n.comments, name)
     if (n.raci !== undefined) {
       if (!isObj(n.raci)) out.push(`${name} raci must be an object`)
       else for (const l of LETTERS) if (n.raci[l] !== undefined && !(Array.isArray(n.raci[l]) && (n.raci[l] as unknown[]).every((x) => typeof x === 'string'))) out.push(`${name} raci.${l} must be a list of role ids`)
@@ -613,6 +624,7 @@ export function shapeProblems(data: unknown): string[] {
     if (!isObj(e)) return void out.push(`Link ${i + 1} is not an object`)
     id(e.id, `Link ${i + 1}`)
     if (typeof e.source !== 'string' || typeof e.target !== 'string') out.push(`Link "${String(e.id)}" needs a source and a target`)
+    commentProblems(e.comments, `Link "${String(e.id)}"`)
   })
   return out
 }

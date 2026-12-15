@@ -6,6 +6,7 @@ import {
 } from '../codecs'
 import { svgToPng } from '../codecs/image'
 import { toSvg } from '../codecs/svg'
+import { isReviewText } from '../comments'
 import { serialize, slug, type ProcessFile } from '../model'
 import { parseRepo, savedConnections, type GitHubConfig, type SavedConnection } from '../storage/github'
 import { describeError } from '../storage/types'
@@ -25,6 +26,8 @@ export function ImportDialog(props: {
   text?: string
   onNew(file: ProcessFile, hint: string): Promise<boolean>
   onMerge(next: ProcessFile): void
+  /** the text is a comments file from a reviewer, not a process */
+  onReview(text: string): void
   onClose(): void
 }) {
   const kit = useKit()
@@ -39,6 +42,7 @@ export function ImportDialog(props: {
 
   const preview = useMemo<Preview | null>(() => {
     if (!text.trim()) return null
+    if (isReviewText(text)) return { ok: false, error: 'This is a comments file from a reviewer, not a process. Close this and use Import comments in the ⋯ menu.' }
     try {
       const result = importText(text, { name, format: format === 'auto' ? undefined : format })
       if (mode === 'merge' && props.open) {
@@ -71,7 +75,9 @@ export function ImportDialog(props: {
       return
     }
     if (f.size > 5_000_000) return kit.toast('That file is too big to be a process (over 5 MB).', 'error')
-    setText(await f.text())
+    const body = await f.text()
+    if (isReviewText(body)) return props.onReview(body)
+    setText(body)
     setNotes([])
     setName(f.name)
     setFormat('auto')

@@ -548,3 +548,20 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .drop-hint b { font-size: 1.05rem; }
 .drop-hint span { color: var(--muted); font-size: 0.88rem; }
 .drop-hint svg { color: var(--accent); }
+
+/* ---- review comments ---- */
+.step-comments { position: absolute; z-index: 2; bottom: -9px; right: -6px; display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: #fff; font: 600 11px/18px var(--font); box-shadow: 0 0 0 2px var(--canvas); }
+.comments { border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 8px 10px; }
+.comments legend { font-weight: 600; padding: 0 4px; }
+.comments .count.bad { background: var(--accent); color: #fff; }
+.comment-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
+.comment { background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 6px 10px; }
+.comment p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment.resolved { opacity: 0.6; }
+.comment-head { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; }
+.comment-head .spacer { flex: 1; }
+.comments-panel section h3 { margin: 12px 0 4px; font-size: 0.95rem; }
+.comments-panel .inline { display: inline-flex; gap: 6px; align-items: center; font-size: 0.9rem; }
+.plan-row { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.plan-row > span { display: grid; gap: 2px; }
+.plan-text { white-space: pre-wrap; overflow-wrap: anywhere; }

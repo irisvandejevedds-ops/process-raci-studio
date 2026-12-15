@@ -14,6 +14,8 @@ import { byStep, validate, type Issue } from './validate'
 import { Canvas, type CanvasApi, type ContextTarget, type Selection } from './ui/Canvas'
 import { HelpDialog, InfoDialog, NewDialog, SettingsDialog } from './ui/Dialogs'
 import { Editor, GroupEditor } from './ui/Editor'
+import { CommentsPanel, ReviewImportDialog } from './ui/Comments'
+import { applyImport, totalOpen } from './comments'
 import { Explorer } from './ui/Explorer'
 import { Icon } from './ui/icons'
 import { ContextMenu, KitProvider, Menu, plural, printHtml, today, useKit, useWide, type MenuItem } from './ui/kit'
@@ -26,10 +28,11 @@ import type { SavedConnection } from './storage/github'
 import { supportsLocalFolders, recentFolders, type RecentFolder } from './storage/local'
 import { savedConnections } from './storage/github'
 
-type Tab = 'matrix' | 'details' | 'problems' | 'json'
+type Tab = 'matrix' | 'details' | 'comments' | 'problems' | 'json'
 type Dlg =
   | { kind: 'new'; folder?: string }
   | { kind: 'import'; file?: File; text?: string }
+  | { kind: 'comments'; file?: File; text?: string }
   | { kind: 'export' }
   | { kind: 'github'; prefill?: SavedConnection }
   | { kind: 'setup'; tab?: 'roles' | 'lanes' }
@@ -48,7 +51,7 @@ const importable = (text: string) => {
   }
 }
 
-const TABS: [Tab, string][] = [['matrix', 'RACI'], ['details', 'Details'], ['problems', 'Problems'], ['json', 'JSON']]
+const TABS: [Tab, string][] = [['matrix', 'RACI'], ['details', 'Details'], ['comments', 'Comments'], ['problems', 'Problems'], ['json', 'JSON']]
 
 /** True while the person is typing in a field, so single-key shortcuts must stay out of the way. */
 const typing = (t: EventTarget | null) => {
@@ -392,6 +395,8 @@ function Shell() {
   const commands: Command[] = [
     { id: 'new', label: 'New process…', icon: 'plus', words: 'create blank template', run: () => setDialog({ kind: 'new' }) },
     { id: 'import', label: 'Import…', icon: 'upload', words: 'open paste csv markdown mermaid json excel visio vsdx drawing', run: () => setDialog({ kind: 'import' }) },
+    { id: 'comments-import', label: 'Import comments…', icon: 'comment', words: 'review reviewer feedback returned', run: () => setDialog({ kind: 'comments' }) },
+    { id: 'tab-comments', label: 'Show comments', icon: 'comment', disabled: !open, words: 'review feedback', run: () => showPanel('comments') },
     { id: 'sample', label: 'Open the sample process', icon: 'sparkles', words: 'example demo invoice', run: () => void openSample() },
     { id: 'save', label: 'Save', hint: 'Ctrl S', icon: 'save', disabled: !open, words: 'commit', run: () => void s.save() },
     { id: 'saveas', label: 'Save as…', hint: 'Ctrl Shift S', icon: 'save', disabled: !open, words: 'rename copy', run: () => void s.saveAs() },
@@ -505,7 +510,7 @@ function Shell() {
   const dropped = useRef((_: File[]) => {})
   dropped.current = (files) => {
     if (document.querySelector('dialog[open]')) return
-    setDialog({ kind: 'import', file: files[0] })
+    setDialog({ kind: /\.comments\.json$/i.test(files[0].name) ? 'comments' : 'import', file: files[0] })
     if (files.length > 1) kit.toast('Only the first file was opened. Drop the others one at a time.', 'info')
   }
   useEffect(() => {
@@ -577,6 +582,7 @@ function Shell() {
     ...phoneItems,
     { label: 'Save as…', icon: 'save', hint: 'Ctrl+Shift+S', disabled: !open, onSelect: () => void s.saveAs() },
     { label: 'Discard changes since the last save', icon: 'undo', disabled: !open || s.isNew || !s.dirty, onSelect: () => void s.revert() },
+    { label: 'Import comments…', icon: 'comment', onSelect: () => setDialog({ kind: 'comments' }) },
     { label: 'About this process…', icon: 'file', disabled: !open, onSelect: () => setDialog({ kind: 'info' }) },
     { label: 'Roles and lanes…', icon: 'users', disabled: !open, onSelect: () => setDialog({ kind: 'setup' }) },
     { label: 'Tidy the layout', icon: 'sparkles', disabled: !open, onSelect: doTidy },
@@ -594,6 +600,7 @@ function Shell() {
   ]
 
   const problemCount = issues.length
+  const commentCount = useMemo(() => totalOpen(file), [file])
   const status = statusText(s, settings.autosave)
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault()
@@ -612,6 +619,7 @@ function Shell() {
         {TABS.map(([id, label]) => (
           <button key={id} role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls="panel-body" onClick={() => setTab(id)}>
             {label}
+            {id === 'comments' && commentCount > 0 && <span className="count bad">{commentCount}</span>}
             {id === 'problems' && <span className={`count${problemCount ? ' bad' : ''}`}>{problemCount}</span>}
           </button>
         ))}
@@ -654,6 +662,19 @@ function Shell() {
             onDuplicate={duplicate}
             onAddAfter={(id) => addAfter(id)}
             onSetup={() => setDialog({ kind: 'setup', tab: 'roles' })}
+          />
+        )}
+        {tab === 'comments' && (
+          <CommentsPanel
+            file={file}
+            onEdit={edit}
+            onImport={() => setDialog({ kind: 'comments' })}
+            onPick={(t) => {
+              if (t.kind === 'process') return
+              setSelection({ kind: t.kind, id: t.id })
+              if (t.kind === 'step') canvas.current?.reveal(t.id)
+              setTab('details')
+            }}
           />
         )}
         {tab === 'problems' && (
@@ -815,8 +836,18 @@ function Shell() {
           open={open ? file : undefined}
           file={dialog.file}
           text={dialog.text}
+          onReview={(text) => setDialog({ kind: 'comments', text })}
           onNew={(f, hint) => s.adopt(f, hint)}
           onMerge={(next) => edit(() => next)}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'comments' && (
+        <ReviewImportDialog
+          file={dialog.file}
+          text={dialog.text}
+          load={s.listProcesses}
+          apply={(path, items) => s.patchProcess(path, (f) => applyImport(f, items), 'Add review comments')}
           onClose={() => setDialog(null)}
         />
       )}

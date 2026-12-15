@@ -5,7 +5,9 @@ import {
   Background, BackgroundVariant, ConnectionMode, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, useNodesState, useReactFlow,
   type Connection, type Edge, type Node, type NodeChange, type NodeProps, type OnConnectEnd,
 } from '@xyflow/react'
+import { openCount } from '../comments'
 import { bandAt, sides } from '../layout'
+import { Icon } from './icons'
 import { NODE_H, NODE_W, layout, lettersFor, needsRaci, type Letter, type Point, type ProcessFile, type Step } from '../model'
 import type { Settings } from '../settings'
 
@@ -66,6 +68,8 @@ interface StepData extends Record<string, unknown> {
   issue?: string
   letters?: string
   detail?: string
+  /** comments still open on this step */
+  comments?: number
   tip: string
 }
 
@@ -84,6 +88,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
       {data.detail && <span className="step-detail">{data.detail}</span>}
       {data.letters && <span className="step-letters" aria-hidden="true">{[...data.letters].map((l, i) => <i key={i} className={`badge ${l}`}>{l}</i>)}</span>}
       {data.issue && <span className="flag" aria-hidden="true">!</span>}
+      {!!data.comments && <span className="step-comments" title={`${data.comments} open ${data.comments === 1 ? 'comment' : 'comments'}`}><Icon name="comment" size={12} />{data.comments}</span>}
       {data.active && data.kind !== 'end' && (
         <button className="step-add nodrag nopan" aria-label="Add a step after this one" title="Add a step after this one" onClick={(e) => (e.stopPropagation(), actions.add(data.id))}>+</button>
       )}
@@ -141,6 +146,7 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
       grouped: together && props.group.includes(s.id),
       dim: !!focusRole && !mine.length,
       issue: issues.get(s.id)?.join('. '),
+      comments: openCount(s.comments),
       letters: mine.length ? mine.join('') : undefined,
       detail: settings.nodeDetail === 'none' || !needsRaci(s) && !s.raci ? undefined : settings.nodeDetail === 'responsible' ? (s.raci?.R?.length ? `R ${s.raci.R.map((r) => roleNames.get(r) ?? r).join(', ')}` : undefined) : detail,
       tip,

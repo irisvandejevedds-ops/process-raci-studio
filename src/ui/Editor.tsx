@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { STEP_TYPES, addLink, changeLane, changeLanes, deleteLink, lettersFor, reverseLink, setLetterOn, setStepType, toggleLetter, updateLink, updateStep, type Link, type ProcessFile, type Step } from '../model'
 import type { Issue } from '../validate'
 import type { Selection } from './Canvas'
+import { CommentThread } from './Comments'
 import { Icon } from './icons'
 import { LETTER_NAMES, LETTER_ORDER } from './Matrix'
 import { plural } from './kit'
@@ -292,6 +293,8 @@ function StepEditor(props: Common & Focus & {
         </div>
       </fieldset>
 
+      <CommentThread file={file} target={{ kind: 'step', id: step.id }} list={step.comments ?? []} onEdit={props.onEdit} />
+
       <Fields
         value={step.metadata}
         onChange={(next) => change((s) => ({ ...s, metadata: next }), 'metadata')}
@@ -348,6 +351,7 @@ function LinkEditor(props: Common & Focus & { link: Link; onDelete(sel: NonNulla
       <div className="row-actions">
         <button className="btn small" onClick={() => props.onEdit((f) => reverseLink(f, link.id))}><Icon name="swap" size={14} /> Reverse direction</button>
       </div>
+      <CommentThread file={file} target={{ kind: 'link', id: link.id }} list={link.comments ?? []} onEdit={props.onEdit} />
     </div>
   )
 }

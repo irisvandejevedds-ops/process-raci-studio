@@ -1,0 +1,63 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import sample from '../../src/sample.raci.json'
+import { parseProcess, serialize, type ProcessFile } from '../../src/model'
+import {
+  addComment, allComments, applyImport, buildReviewFile, collectReview, isReviewText, makeComment, parseReview, planImport,
+  removeComment, resolveComment, totalOpen,
+} from '../../src/comments'
+
+const base = () => structuredClone(sample) as ProcessFile
+const stepId = (f: ProcessFile) => f.nodes[1].id
+
+test('comments are added, resolved and removed on steps, links and the process', () => {
+  let f = base()
+  const c1 = makeComment('Dana', '  Who approves this?  ')
+  assert.equal(c1.text, 'Who approves this?')
+  f = addComment(f, { kind: 'step', id: stepId(f) }, c1)
+  f = addComment(f, { kind: 'link', id: f.edges[0].id }, makeComment('Dana', 'Label this'))
+  f = addComment(f, { kind: 'process' }, makeComment('Dana', 'Missing a returns path'))
+  assert.equal(allComments(f).length, 3)
+  assert.equal(totalOpen(f), 3)
+  f = resolveComment(f, { kind: 'step', id: stepId(f) }, c1.id, true)
+  assert.equal(totalOpen(f), 2)
+  f = resolveComment(f, { kind: 'step', id: stepId(f) }, c1.id, false)
+  assert.equal(totalOpen(f), 3)
+  f = removeComment(f, { kind: 'step', id: stepId(f) }, c1.id)
+  assert.equal(f.nodes[1].comments, undefined)
+})
+
+test('comments survive saving and reading, and bad ones are refused', () => {
+  const f = addComment(base(), { kind: 'step', id: stepId(base()) }, makeComment('Dana', 'Hello'))
+  const again = parseProcess(serialize(f))
+  assert.equal(again.nodes[1].comments?.[0].text, 'Hello')
+  const bad = JSON.parse(serialize(f))
+  bad.nodes[1].comments = [{ id: 'x' }]
+  assert.throws(() => parseProcess(JSON.stringify(bad)), /comment/)
+})
+
+test('a returned file brings comments in once, and orphans go to the process', () => {
+  const sent = base()
+  const reviewed = addComment(addComment(sent, { kind: 'step', id: stepId(sent) }, makeComment('Dana', 'Step note')), { kind: 'process' }, makeComment('Dana', 'Whole note'))
+  const review = parseReview(JSON.stringify(buildReviewFile('Dana', collectReview('Dana', [reviewed]))))
+  assert.equal(review.items.length, 2)
+  assert.ok(isReviewText(JSON.stringify(review)))
+
+  // the owner has since removed the step the first comment is on
+  const mine = { ...base(), nodes: base().nodes.filter((n) => n.id !== stepId(sent)), edges: [] }
+  let plan = planImport(review, [{ path: 'a.raci.json', file: mine }])
+  assert.deepEqual(plan.map((p) => p.state), ['new', 'orphan'])
+  const once = applyImport(mine, plan)
+  assert.equal(once.comments?.length, 2)
+  assert.match(once.comments![1].text, /no longer here/)
+
+  plan = planImport(review, [{ path: 'a.raci.json', file: once }])
+  assert.deepEqual(plan.map((p) => p.state), ['already', 'already'])
+  assert.equal(applyImport(once, plan).comments?.length, 2)
+})
+
+test('a comment for a process that is not here is reported, not lost', () => {
+  const review = parseReview(JSON.stringify(buildReviewFile('Dana', [{ process: 'other', comment: makeComment('Dana', 'Hi') }])))
+  assert.equal(planImport(review, [{ path: 'a.raci.json', file: base() }])[0].state, 'no-process')
+  assert.throws(() => parseReview('{"kind":"nope"}'), /not a Props Studio comments file/)
+})

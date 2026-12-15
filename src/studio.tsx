@@ -478,6 +478,45 @@ export function useStudio() {
     upsert(path, done.revision)
   }, [upsert])
 
+  /** Every process in the workspace as it is now; the open one comes from the editor, so unsaved edits count. */
+  const listProcesses = useCallback(async (): Promise<{ path: string; file: ProcessFile }[]> => {
+    const { adapter: ad, entries: list, meta: m, file: current } = latest.current
+    if (!ad) return []
+    const out: { path: string; file: ProcessFile }[] = []
+    for (const e of list.filter((x) => isProcessPath(x.path))) {
+      if (m.open && m.path === e.path) {
+        out.push({ path: e.path, file: current })
+        continue
+      }
+      try {
+        out.push({ path: e.path, file: parseProcess((await ad.read(e.path)).content) })
+      } catch {
+        /* a file that does not open is left out */
+      }
+    }
+    if (m.open && m.path && !out.some((o) => o.path === m.path)) out.push({ path: m.path, file: current })
+    return out
+  }, [])
+
+  /** Changes a process by path: the open one as an edit that can be undone, any other written straight to the workspace. */
+  const patchProcess = useCallback(async (path: string, change: (f: ProcessFile) => ProcessFile, message: string): Promise<boolean> => {
+    const { adapter: ad, meta: m } = latest.current
+    if (!ad) return false
+    if (m.open && m.path === path) {
+      history.set(change)
+      return true
+    }
+    try {
+      const read = await ad.read(path)
+      const done = await ad.write(path, serialize(change(parseProcess(read.content))), { message, revision: read.revision })
+      upsert(path, done.revision)
+      return true
+    } catch (e) {
+      kit.toast(`Could not update ${basename(path)}: ${describeError(e)}`, 'error')
+      return false
+    }
+  }, [history.set, kit, upsert])
+
   // ---- automatic saving, warnings, and changes made outside ----
 
   useEffect(() => {
@@ -564,6 +603,8 @@ export function useStudio() {
     renamePath,
     duplicatePath,
     writeText,
+    listProcesses,
+    patchProcess,
     openBrowserStore,
     openFolder,
     connectGitHub,

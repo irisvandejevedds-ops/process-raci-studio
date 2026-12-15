@@ -56,6 +56,12 @@
     },
     "metadata": {
       "$ref": "#/$defs/metadata"
+    },
+    "comments": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/comment"
+      }
     }
   },
   "$defs": {
@@ -202,6 +208,12 @@
         },
         "metadata": {
           "$ref": "#/$defs/metadata"
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/comment"
+          }
         }
       }
     },
@@ -231,6 +243,41 @@
         },
         "metadata": {
           "$ref": "#/$defs/metadata"
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/comment"
+          }
+        }
+      }
+    },
+    "comment": {
+      "type": "object",
+      "required": [
+        "id",
+        "author",
+        "at",
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "author": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "description": "ISO date and time"
+        },
+        "text": {
+          "type": "string"
+        },
+        "resolved": {
+          "type": "boolean"
         }
       }
     }

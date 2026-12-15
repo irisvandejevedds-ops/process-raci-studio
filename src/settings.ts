@@ -25,6 +25,8 @@ export interface Settings {
   panel: boolean
   panelWidth: number
   lastPath?: string
+  /** the name put on comments written here */
+  author?: string
 }
 
 export const DEFAULTS: Settings = {

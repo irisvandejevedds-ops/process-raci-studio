@@ -3,6 +3,7 @@ const ring = (cx: number, cy: number, r: number) => `M${cx - r} ${cy}a${r} ${r} 
 
 const PATHS = {
   menu: 'M4 6h16M4 12h16M4 18h16',
+  comment: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.7A8 8 0 1 1 21 12zM8.5 11h7M8.5 14.5h4',
   undo: 'M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
   redo: 'm15 14 5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13',
   plus: 'M12 5v14M5 12h14',
