@@ -35,8 +35,8 @@ export function RecordsTable({ rows, onOpen, picked, counts }: { rows: RecordRow
       <thead><tr><th>Document</th><th>Process</th><th>Responsible</th><th>Readers</th><th>Editors</th><th>Description</th><th>Link</th></tr></thead>
       <tbody>
         {rows.map((r) => (
-          <tr key={`${r.process}:${r.step}`} className={picked && picked.process === r.process && picked.step === r.step ? 'picked' : undefined}>
-            <td className="doc-name">{onOpen ? <button className="link" onClick={() => onOpen(r)}>{r.name}</button> : r.name}{!!counts?.get(`${r.process}:${r.step}`) && <i className="count bad" title="Open comments on this record">{counts.get(`${r.process}:${r.step}`)}</i>}</td>
+          <tr key={`${r.process}:${r.step}`} className={picked && picked.process === r.process && picked.step === r.step ? 'picked' : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen ? () => onOpen(r) : undefined} onKeyDown={onOpen ? (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) (e.preventDefault(), onOpen(r)) } : undefined}>
+            <td className="doc-name">{onOpen ? <button className="link" onClick={(e) => (e.stopPropagation(), onOpen(r))}>{r.name}</button> : r.name}{!!counts?.get(`${r.process}:${r.step}`) && <i className="count bad" title="Open comments on this record">{counts.get(`${r.process}:${r.step}`)}</i>}</td>
             <td>{r.processName}</td>
             <td>{r.responsible.join(', ') || <span className="muted">no one</span>}</td>
             <td>{r.readers.join(', ')}</td>

@@ -192,6 +192,10 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
   const processNames = useMemo(() => new Map(files.map((f) => [f.id, f.name ?? f.id])), [files])
   const tree = useMemo(() => outline(files), [files])
   const rows = useMemo(() => recordsOf(files.map((f) => ({ file: f }))), [files])
+  // picking a RACI row or a record is for commenting on it, so the Comments panel has to be there
+  useEffect(() => {
+    if (about) setOpen((o) => (o.comments ? o : { ...o, comments: true, ...(wide ? {} : { detail: false }) }))
+  }, [about, selection, wide])
   const toggle = (k: 'nav' | 'detail' | 'comments') => setOpen((o) => ({ ...o, [k]: !o[k] }))
 
   // a reviewer's comments are kept in their browser as they go, so closing the tab loses nothing
