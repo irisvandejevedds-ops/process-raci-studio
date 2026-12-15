@@ -37,6 +37,8 @@ export interface CanvasProps {
   focusRole?: string
   settings: Pick<Settings, 'edgeStyle' | 'snap' | 'minimap' | 'nodeDetail'>
   wide: boolean
+  /** a review copy: steps can be looked at but not moved or linked */
+  readOnly?: boolean
   onSelect(sel: Selection): void
   /** Shift or Ctrl click: add the step to the selection, or take it out */
   onToggle(id: string): void
@@ -355,7 +357,8 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
           onConnectEnd={drop}
           connectionMode={ConnectionMode.Loose}
           connectionRadius={34}
-          nodesConnectable
+          nodesConnectable={!props.readOnly}
+          nodesDraggable={!props.readOnly}
           snapToGrid={settings.snap}
           snapGrid={[8, 8]}
           zoomOnDoubleClick={false}

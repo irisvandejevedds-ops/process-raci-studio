@@ -15,6 +15,7 @@ import { Canvas, type CanvasApi, type ContextTarget, type Selection } from './ui
 import { HelpDialog, InfoDialog, NewDialog, SettingsDialog } from './ui/Dialogs'
 import { Editor, GroupEditor } from './ui/Editor'
 import { CommentsPanel, ReviewImportDialog } from './ui/Comments'
+import { ReviewExportDialog } from './ui/Review'
 import { applyImport, totalOpen } from './comments'
 import { Explorer } from './ui/Explorer'
 import { Icon } from './ui/icons'
@@ -33,6 +34,7 @@ type Dlg =
   | { kind: 'new'; folder?: string }
   | { kind: 'import'; file?: File; text?: string }
   | { kind: 'comments'; file?: File; text?: string }
+  | { kind: 'review-export' }
   | { kind: 'export' }
   | { kind: 'github'; prefill?: SavedConnection }
   | { kind: 'setup'; tab?: 'roles' | 'lanes' }
@@ -395,6 +397,7 @@ function Shell() {
   const commands: Command[] = [
     { id: 'new', label: 'New process…', icon: 'plus', words: 'create blank template', run: () => setDialog({ kind: 'new' }) },
     { id: 'import', label: 'Import…', icon: 'upload', words: 'open paste csv markdown mermaid json excel visio vsdx drawing', run: () => setDialog({ kind: 'import' }) },
+    { id: 'review-export', label: 'Export for review…', icon: 'comment', words: 'send reviewer feedback share copy comments', run: () => setDialog({ kind: 'review-export' }) },
     { id: 'comments-import', label: 'Import comments…', icon: 'comment', words: 'review reviewer feedback returned', run: () => setDialog({ kind: 'comments' }) },
     { id: 'tab-comments', label: 'Show comments', icon: 'comment', disabled: !open, words: 'review feedback', run: () => showPanel('comments') },
     { id: 'sample', label: 'Open the sample process', icon: 'sparkles', words: 'example demo invoice', run: () => void openSample() },
@@ -582,6 +585,7 @@ function Shell() {
     ...phoneItems,
     { label: 'Save as…', icon: 'save', hint: 'Ctrl+Shift+S', disabled: !open, onSelect: () => void s.saveAs() },
     { label: 'Discard changes since the last save', icon: 'undo', disabled: !open || s.isNew || !s.dirty, onSelect: () => void s.revert() },
+    { label: 'Export for review…', icon: 'comment', onSelect: () => setDialog({ kind: 'review-export' }) },
     { label: 'Import comments…', icon: 'comment', onSelect: () => setDialog({ kind: 'comments' }) },
     { label: 'About this process…', icon: 'file', disabled: !open, onSelect: () => setDialog({ kind: 'info' }) },
     { label: 'Roles and lanes…', icon: 'users', disabled: !open, onSelect: () => setDialog({ kind: 'setup' }) },
@@ -842,6 +846,7 @@ function Shell() {
           onClose={() => setDialog(null)}
         />
       )}
+      {dialog?.kind === 'review-export' && <ReviewExportDialog load={s.listProcesses} current={s.path} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'comments' && (
         <ReviewImportDialog
           file={dialog.file}

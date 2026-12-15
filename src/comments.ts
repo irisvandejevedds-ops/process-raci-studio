@@ -172,3 +172,48 @@ export function applyImport(file: ProcessFile, picked: PlanItem[]): ProcessFile 
 }
 
 export { same as sameTarget }
+
+// ---- the copy that goes out for review ----
+
+export const REVIEW_KIND = 'props-studio/review'
+
+/** The processes sent to a reviewer, as they are baked into the review page. */
+export interface ReviewBundle {
+  kind: typeof REVIEW_KIND
+  version: 1
+  id: string
+  title: string
+  created: string
+  /** who is asking for the review */
+  from?: string
+  /** a line or two to the reviewer, shown when they open it */
+  note?: string
+  processes: ProcessFile[]
+}
+
+/** A process without any comments: a reviewer starts from a clean page. */
+export function stripComments(file: ProcessFile): ProcessFile {
+  const { comments: _p, ...rest } = file
+  return {
+    ...rest,
+    nodes: file.nodes.map((n) => { const { comments: _c, ...s } = n; return s }),
+    edges: file.edges.map((e) => { const { comments: _c, ...l } = e; return l }),
+  }
+}
+
+export function makeBundle(files: ProcessFile[], opts: { title: string; from?: string; note?: string }, now = new Date()): ReviewBundle {
+  return {
+    kind: REVIEW_KIND, version: 1, id: newCommentId().replace('c-', 'r-'), title: opts.title.trim() || 'Process review', created: now.toISOString(),
+    ...(opts.from?.trim() ? { from: opts.from.trim() } : {}), ...(opts.note?.trim() ? { note: opts.note.trim() } : {}),
+    processes: files.map(stripComments),
+  }
+}
+
+/** The bundle as text that is safe inside a <script type="application/json"> tag. */
+export const bundleText = (b: ReviewBundle) => JSON.stringify(b).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+
+export function parseBundle(text: string): ReviewBundle {
+  const d = JSON.parse(text) as Partial<ReviewBundle>
+  if (!d || d.kind !== REVIEW_KIND || d.version !== 1 || !Array.isArray(d.processes) || typeof d.id !== 'string') throw new Error('This review file is damaged')
+  return d as ReviewBundle
+}

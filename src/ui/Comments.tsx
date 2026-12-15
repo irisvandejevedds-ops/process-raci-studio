@@ -29,7 +29,7 @@ function useAuthor() {
   }
 }
 
-function CommentRow(props: { c: Comment; onResolve(r: boolean): void; onDelete(): void }) {
+function CommentRow(props: { c: Comment; reviewer?: boolean; onResolve(r: boolean): void; onDelete(): void }) {
   const { c } = props
   return (
     <li className={`comment${c.resolved ? ' resolved' : ''}`}>
@@ -37,7 +37,7 @@ function CommentRow(props: { c: Comment; onResolve(r: boolean): void; onDelete()
         <b>{c.author || 'Someone'}</b>
         <span className="muted">{when(c.at)}</span>
         <span className="spacer" />
-        <button className="link" onClick={() => props.onResolve(!c.resolved)}>{c.resolved ? 'Reopen' : 'Resolve'}</button>
+        {!props.reviewer && <button className="link" onClick={() => props.onResolve(!c.resolved)}>{c.resolved ? 'Reopen' : 'Resolve'}</button>}
         <button className="icon-btn small danger" aria-label="Delete this comment" title="Delete this comment" onClick={props.onDelete}><Icon name="close" size={14} /></button>
       </div>
       <p>{c.text}</p>
@@ -46,7 +46,7 @@ function CommentRow(props: { c: Comment; onResolve(r: boolean): void; onDelete()
 }
 
 /** The comments on one step, link or the whole process, with a box to add one. */
-export function CommentThread(props: { file: ProcessFile; target: Target; list: Comment[]; onEdit: Edit; heading?: string }) {
+export function CommentThread(props: { file: ProcessFile; target: Target; list: Comment[]; onEdit: Edit; heading?: string; reviewer?: boolean }) {
   const { target, list } = props
   const author = useAuthor()
   const [text, setText] = useState('')
@@ -64,7 +64,7 @@ export function CommentThread(props: { file: ProcessFile; target: Target; list: 
       <legend>{props.heading ?? 'Comments'}{open > 0 && <span className="count bad">{open}</span>}</legend>
       {list.length > 0 && (
         <ul className="comment-list">
-          {list.map((c) => <CommentRow key={c.id} c={c} onResolve={(r) => props.onEdit((f) => resolveComment(f, target, c.id, r))} onDelete={() => props.onEdit((f) => removeComment(f, target, c.id))} />)}
+          {list.map((c) => <CommentRow key={c.id} c={c} reviewer={props.reviewer} onResolve={(r) => props.onEdit((f) => resolveComment(f, target, c.id, r))} onDelete={() => props.onEdit((f) => removeComment(f, target, c.id))} />)}
         </ul>
       )}
       <label className="field">

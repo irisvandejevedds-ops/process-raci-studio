@@ -61,3 +61,14 @@ test('a comment for a process that is not here is reported, not lost', () => {
   assert.equal(planImport(review, [{ path: 'a.raci.json', file: base() }])[0].state, 'no-process')
   assert.throws(() => parseReview('{"kind":"nope"}'), /not a Props Studio comments file/)
 })
+
+test('a review bundle starts clean, survives being put in a script tag, and reads back', async () => {
+  const { makeBundle, bundleText, parseBundle } = await import('../../src/comments')
+  const withNote = addComment(base(), { kind: 'process' }, makeComment('Me', 'private note'))
+  const b = makeBundle([withNote], { title: ' Review </script> ', from: 'Jesse', note: 'Please look' })
+  assert.equal(b.processes[0].comments, undefined)
+  const text = bundleText(b)
+  assert.ok(!text.includes('</script>') && !text.includes('<'))
+  assert.equal(parseBundle(text).title, 'Review </script>')
+  assert.throws(() => parseBundle('{"kind":"x"}'), /damaged/)
+})
