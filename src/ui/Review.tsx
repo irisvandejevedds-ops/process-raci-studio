@@ -215,6 +215,11 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
                 )}
                 {step.description && <p>{step.description}</p>}
                 {step.notes && <p className="muted">{step.notes}</p>}
+                {Object.keys(step.metadata ?? {}).length > 0 && (
+                  <dl className="review-meta">
+                    {Object.entries(step.metadata!).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{typeof v === "string" ? v : JSON.stringify(v)}</dd></div>)}
+                  </dl>
+                )}
                 <CommentThread file={file} target={{ kind: 'step', id: step.id }} list={step.comments ?? []} onEdit={edit} reviewer />
               </div>
             )}
