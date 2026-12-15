@@ -18,7 +18,7 @@ const PATHS = {
   help: `${ring(12, 12, 9)}M9.6 9.5a2.5 2.5 0 1 1 3.6 2.2c-.8.4-1.2 1-1.2 1.8M12 17h.01`,
   search: `${ring(11, 11, 6.5)}m20 20-4-4`,
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3',
-  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  more: `${ring(5, 12, 1.4)}${ring(12, 12, 1.4)}${ring(19, 12, 1.4)}`,
   chevronDown: 'm6 9 6 6 6-6',
   chevronRight: 'm9 6 6 6-6 6',
   chevronUp: 'm6 15 6-6 6 6',

@@ -101,6 +101,7 @@ a { color: var(--accent); }
 .icon-btn { width: var(--control); padding: 0; border-color: transparent; background: transparent; color: var(--muted); }
 .icon-btn[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); }
 .icon-btn.small { width: 26px; min-height: 26px; }
+.icon-btn.more-btn { color: var(--ink); border-color: var(--line); }
 .icon-btn.danger:hover:not(:disabled) { color: var(--warn); background: var(--warn-soft); }
 .link { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font: inherit; }
 .icon { flex: none; }

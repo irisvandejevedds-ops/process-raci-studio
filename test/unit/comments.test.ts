@@ -115,3 +115,13 @@ test('the sign-off page lists the accountable roles and a stable fingerprint', a
   assert.notEqual(fingerprint(f), fingerprint({ ...f, name: 'Changed' }))
   assert.doesNotMatch(toReport(f).text, /Approval/)
 })
+
+test('the "PDF to sign" export format always has the approval page, even with the report switch off', async () => {
+  const { exportText, EXPORT_FORMATS } = await import('../../src/codecs')
+  const { fingerprint } = await import('../../src/codecs/report')
+  const f = structuredClone(sample) as ProcessFile
+  assert.ok(EXPORT_FORMATS.some((x) => x.id === 'pdf' && /PDF/.test(x.label)))
+  const html = exportText(f, 'pdf', { report: { signoff: false } }).text
+  assert.match(html, /<h2>Approval<\/h2>/)
+  assert.ok(html.includes(fingerprint(f)))
+})

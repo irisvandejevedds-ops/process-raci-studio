@@ -588,6 +588,8 @@ function Shell() {
         { label: 'Add a decision', icon: 'plus', disabled: !open, onSelect: () => addAfter(undefined, 'decision') },
         { label: 'Add a document', icon: 'doc', disabled: !open, onSelect: () => addAfter(undefined, 'document') },
         { label: 'Fit the diagram in the window', icon: 'fit', disabled: !open, onSelect: () => canvas.current?.fit() },
+        { label: 'Tidy the layout', icon: 'sparkles', disabled: !open, onSelect: doTidy },
+        { label: 'Roles and lanes…', icon: 'users', disabled: !open, onSelect: () => setDialog({ kind: 'setup' }) },
         'sep',
       ]
   const moreItems: MenuItem[] = [
@@ -597,8 +599,6 @@ function Shell() {
     { label: 'Export for review…', icon: 'comment', onSelect: () => setDialog({ kind: 'review-export' }) },
     { label: 'Import comments…', icon: 'comment', onSelect: () => setDialog({ kind: 'comments' }) },
     { label: 'About this process…', icon: 'file', disabled: !open, onSelect: () => setDialog({ kind: 'info' }) },
-    { label: 'Roles and lanes…', icon: 'users', disabled: !open, onSelect: () => setDialog({ kind: 'setup' }) },
-    { label: 'Tidy the layout', icon: 'sparkles', disabled: !open, onSelect: doTidy },
     { label: 'Close this process', icon: 'close', disabled: !open, onSelect: () => void s.closeDoc() },
     'sep',
     { label: 'Settings…', icon: 'sliders', onSelect: () => setDialog({ kind: 'settings' }) },
@@ -822,7 +822,7 @@ function Shell() {
             <button className="btn" onClick={() => setDialog({ kind: 'import' })}><Icon name="upload" size={16} /><span className="hide-narrow">Import</span></button>
           </>
         )}
-        <Menu label="More" icon="more" items={moreItems} align="end" />
+        <Menu label="More" icon="more" items={moreItems} align="end" className="icon-btn more-btn" />
         {open && <button className="icon-btn" aria-label={panelOn ? 'Hide the side panel' : 'Show the side panel'} aria-pressed={panelOn} title="Side panel (M)" onClick={() => set({ panel: !panelOn })}><Icon name="panel" /></button>}
       </header>
 

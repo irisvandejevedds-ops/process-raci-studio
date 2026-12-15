@@ -14,7 +14,7 @@ export { markdownTables } from './markdown'
 export { VSDX_MIME, fromVsdx, isOldVisioName, isVisioName, toVsdx } from './vsdx'
 
 export type ImportFormat = 'json' | 'markdown' | 'mermaid' | 'csv'
-export type ExportFormat = 'json' | 'report' | 'markdown' | 'mermaid' | 'csv' | 'board' | 'comments' | 'vsdx' | 'svg' | 'png'
+export type ExportFormat = 'json' | 'pdf' | 'report' | 'markdown' | 'mermaid' | 'csv' | 'board' | 'comments' | 'vsdx' | 'svg' | 'png'
 
 export const IMPORT_FORMATS: { id: ImportFormat; label: string; hint: string }[] = [
   { id: 'json', label: 'Process file (.raci.json)', hint: 'Exactly what this app saves' },
@@ -35,6 +35,7 @@ export interface ExportInfo {
 
 export const EXPORT_FORMATS: ExportInfo[] = [
   { id: 'json', label: 'Process file', ext: '.raci.json', mime: 'application/json', description: 'The complete process. Open it again here, keep it in git.', loses: 'Nothing is lost.' },
+  { id: 'pdf', label: 'PDF to sign', ext: '.html', mime: 'text/html', description: 'The report with a last page for signatures: a line for each stakeholder and a fingerprint of this exact version. Save it as a PDF from the print window, then send it for e-signing.', loses: 'The ability to open it here again. If the process changes afterwards, export a new PDF: the fingerprint will differ.' },
   { id: 'report', label: 'Report page', ext: '.html', mime: 'text/html', description: 'The diagram, who does what and the step details as one page anyone can open, print or save as a PDF.', loses: 'The ability to open it here again. It is a page for reading.' },
   { id: 'markdown', label: 'Markdown note', ext: '.md', mime: 'text/markdown', description: 'A note with the diagram, RACI table and step details. For GitHub, Obsidian and wikis.', loses: 'Nothing when the hidden extras comment is kept.' },
   { id: 'mermaid', label: 'Mermaid flowchart', ext: '.mmd', mime: 'text/plain', description: 'The diagram as text that GitHub, Notion and Obsidian can draw.', loses: 'Roles, RACI, details and layout.' },
@@ -53,6 +54,7 @@ export function exportText(file: ProcessFile, format: Exclude<ExportFormat, 'png
   switch (format) {
     case 'json': return { text: serialize(file), warnings: [] }
     case 'report': return toReport(file, opts.report)
+    case 'pdf': return toReport(file, { ...opts.report, signoff: true })
     case 'markdown': return toMarkdown(file, opts.markdown)
     case 'mermaid': return toMermaid(file)
     case 'csv': return toRaciCsv(file, opts.csv)

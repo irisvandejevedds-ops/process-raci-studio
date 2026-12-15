@@ -1481,7 +1481,10 @@ def a11y(app):
     app.key("b")
     for label, item in (("Settings", "^Settings"), ("Roles and lanes", "^Roles and lanes"), ("About", "^About this process"), ("Help", "^Help")):
         def go(label=label, item=item):
-            app.menu("More", item)
+            if label == "Roles and lanes":
+                app.pg.locator("header .btn", has_text="Roles and lanes").click()
+            else:
+                app.menu("More", item)
             app.pg.wait_for_timeout(200)
         visit(f"the {label} dialog", go)
         for tb in app.dialog().get_by_role("tab").all():
@@ -1552,7 +1555,7 @@ def dark(app):
     app.tab("Details")
     app.pick("check")
     app.pg.screenshot(path=str(SHOTS / "dark-details.png"))
-    app.menu("More", "^Roles and lanes")
+    app.pg.locator("header .btn", has_text="Roles and lanes").click()
     app.pg.screenshot(path=str(SHOTS / "dark-setup.png"))
     app.key("Escape")
     app.pg.wait_for_timeout(200)

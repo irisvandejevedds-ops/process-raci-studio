@@ -1,6 +1,6 @@
 // One self-contained HTML file: the page, its styles and the app together, so it opens by double-click.
 // Run after `npm run build` (or just `npm run build:portable`).
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 
 const html = readFileSync('dist/index.html', 'utf8')
 const css = readFileSync('dist/app.css', 'utf8')
@@ -18,4 +18,6 @@ if (!out.includes('<style>') || !out.includes('<script>\n')) throw new Error('sr
 
 mkdirSync('portable', { recursive: true })
 writeFileSync('portable/props-studio.html', out)
+// The files that let Edge or Chrome install it as an app (only when it is served from http://127.0.0.1 or https).
+for (const f of ['manifest.webmanifest', 'sw.js', 'icon-192.png', 'icon-512.png']) copyFileSync(`src/pwa/${f}`, `portable/${f}`)
 console.log(`portable/props-studio.html  ${Math.round(out.length / 1024)} KB`)

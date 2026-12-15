@@ -190,7 +190,7 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; /** ever
   const [scale, setScale] = useState(2)
   const info = EXPORT_FORMATS.find((f) => f.id === format)!
   const base = (props.path?.split('/').pop() ?? '').replace(/\.raci\.json$/i, '') || slug(file.name ?? file.id, 'process')
-  const fileName = format === 'json' ? `${base}.raci.json` : format === 'csv' ? `${base}-raci.csv` : format === 'board' ? `${scope === 'all' && many ? 'all-processes' : base}-board.csv` : format === 'comments' ? `${scope === 'all' && many ? 'all-processes' : base}-comments.csv` : format === 'report' ? (opts.report.signoff ? `${base}-signoff.html` : `${base}-report.html`) : `${base}${info.ext}`
+  const fileName = format === 'json' ? `${base}.raci.json` : format === 'csv' ? `${base}-raci.csv` : format === 'board' ? `${scope === 'all' && many ? 'all-processes' : base}-board.csv` : format === 'comments' ? `${scope === 'all' && many ? 'all-processes' : base}-comments.csv` : format === 'pdf' ? `${base}-signoff.html` : format === 'report' ? (opts.report.signoff ? `${base}-signoff.html` : `${base}-report.html`) : `${base}${info.ext}`
   const patch = <K extends 'markdown' | 'csv' | 'board' | 'svg' | 'report'>(k: K, v: Partial<NonNullable<ExportOptions[K]>>) => setOpts((o) => ({ ...o, [k]: { ...o[k], ...v } }))
 
   const out = useMemo(() => {
@@ -205,7 +205,7 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; /** ever
         const s = toSvg(file, opts.svg)
         return { text: s.text, bytes: undefined, warnings: [] as string[], width: s.width, height: s.height }
       }
-      return { ...exportText(file, format, { ...opts, files, resolved, ...(format === 'report' ? { report: { ...opts.report, date: today() } } : {}) }), bytes: undefined, width: 0, height: 0 }
+      return { ...exportText(file, format, { ...opts, files, resolved, ...(format === 'report' || format === 'pdf' ? { report: { ...opts.report, date: today() } } : {}) }), bytes: undefined, width: 0, height: 0 }
     } catch (e) {
       return { text: '', bytes: undefined, warnings: [(e as Error).message], width: 0, height: 0 }
     }
@@ -245,8 +245,8 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; /** ever
         <>
           <button className="btn" onClick={props.onClose}>Close</button>
           {isText && (!image || embedded) && <button className="btn" onClick={() => void copy()}><Icon name="copy" size={15} /> Copy</button>}
-          {format === 'report' && !embedded && <button className="btn" onClick={() => void print()}><Icon name="print" size={15} /> {opts.report.signoff ? 'Save as PDF to sign' : 'Print or save as PDF'}</button>}
-          <button className="btn primary" onClick={() => void save()}><Icon name="download" size={15} /> Download {fileName}</button>
+          {(format === 'report' || format === 'pdf') && !embedded && <button className={format === 'pdf' ? 'btn primary' : 'btn'} onClick={() => void print()}><Icon name="print" size={15} /> {format === 'pdf' ? 'Save as PDF' : opts.report.signoff ? 'Save as PDF to sign' : 'Print or save as PDF'}</button>}
+          <button className={format === 'pdf' && !embedded ? 'btn' : 'btn primary'} onClick={() => void save()}><Icon name="download" size={15} /> Download {fileName}</button>
         </>
       }
     >
@@ -265,12 +265,13 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; /** ever
         <div className="export-side">
           <p className="hint"><b>Leaves out:</b> {info.loses}</p>
           <div className="options">
-            {format === 'report' && (
+            {(format === 'report' || format === 'pdf') && (
               <>
+                {format === 'pdf' && <p className="hint">In the print window that opens, choose <b>Save as PDF</b> as the printer. The last page has a signature line for each stakeholder, ready for an e-signing tool.</p>}
                 <Switch checked={opts.report.byRole !== false} onChange={(byRole) => patch('report', { byRole })} label="List each role's steps" help="A short card per role: what it is responsible for, accountable for, and so on." />
                 <Switch checked={opts.report.details !== false} onChange={(details) => patch('report', { details })} label="A table of every step" help="With its lane, description, time limit and notes." />
-                <Switch checked={!!opts.report.signoff} onChange={(signoff) => patch('report', { signoff })} label="Approval page for signatures" help="A last page with a signature line for each stakeholder and a version fingerprint. Choose Save as PDF in the print window, then send the PDF for e-signing." />
-                {opts.report.signoff && <Row label="Who signs"><Seg label="Who signs" value={opts.report.signers ?? 'accountable'} onChange={(signers) => patch('report', { signers })} options={[['accountable', 'Accountable roles'], ['all', 'Every role']]} /></Row>}
+                {format === 'report' && <Switch checked={!!opts.report.signoff} onChange={(signoff) => patch('report', { signoff })} label="Approval page for signatures" help="A last page with a signature line for each stakeholder and a version fingerprint. Choose Save as PDF in the print window, then send the PDF for e-signing." />}
+                {(format === 'pdf' || opts.report.signoff) && <Row label="Who signs"><Seg label="Who signs" value={opts.report.signers ?? 'accountable'} onChange={(signers) => patch('report', { signers })} options={[['accountable', 'Accountable roles'], ['all', 'Every role']]} /></Row>}
               </>
             )}
             {format === 'markdown' && <Switch checked={!!opts.markdown.extras} onChange={(extras) => patch('markdown', { extras })} label="Keep the layout and extra fields in a hidden comment" help="So the note can be opened here again without losing anything." />}
@@ -309,7 +310,7 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; /** ever
           <div className="export-preview" aria-label="Preview">
             {image
               ? <img alt="Preview of the diagram" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(out.text)}`} />
-              : format === 'report'
+              : format === 'report' || format === 'pdf'
                 ? <iframe title="Preview of the report" sandbox="" srcDoc={out.text} />
                 : <pre>{out.text.length > 40000 ? `${out.text.slice(0, 40000)}\n… (the file is longer than this preview)` : out.text}</pre>}
           </div>
