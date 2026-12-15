@@ -643,3 +643,11 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .records .role-col { white-space: normal; min-width: 64px; text-align: center; }
 .records .count { margin-left: 6px; }
 .about-tag { padding: 0 6px; border-radius: 8px; background: var(--accent-soft); color: var(--ink); font-size: 0.72rem; font-weight: 650; }
+
+/* the studio's panels sit in docks too */
+.dock-body:has(> .panel), .dock-body:has(> .files-dock) { display: flex; flex-direction: column; overflow: hidden; }
+.dock .panel { width: auto !important; flex: 1; min-height: 0; }
+.files-dock { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.dock .explorer { flex: 1; width: 100%; border-right: 0; }
+.process-outline { display: flex; flex-direction: column; padding: 6px 0; border-bottom: 1px solid var(--line); background: var(--surface-2); max-height: 38%; overflow: auto; flex: none; }
+.process-outline > b { padding: 2px 12px 4px; font-size: 0.8rem; color: var(--muted); }

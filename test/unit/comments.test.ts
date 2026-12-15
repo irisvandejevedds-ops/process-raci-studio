@@ -72,3 +72,19 @@ test('a review bundle starts clean, survives being put in a script tag, and read
   assert.equal(parseBundle(text).title, 'Review </script>')
   assert.throws(() => parseBundle('{"kind":"x"}'), /damaged/)
 })
+
+test('a comment about a RACI or a record keeps that through the file and the import', () => {
+  const f = structuredClone(sample) as ProcessFile
+  const step = f.nodes.find((n) => n.type === 'task')!
+  const target = { kind: 'step', id: step.id } as const
+  const c = { ...makeComment('Dana', 'Add a Consulted role'), about: 'raci' as const }
+  const written = addComment(f, target, c)
+  const back = parseReview(JSON.stringify(buildReviewFile('Dana', collectReview('Dana', [written]))))
+  assert.equal(back.items[0].comment.about, 'raci')
+  const plan = planImport(back, [{ path: 'a.raci.json', file: f }])
+  assert.equal(applyImport(f, plan).nodes.find((n) => n.id === step.id)?.comments?.[0].about, 'raci')
+  // when the step is gone it goes to the whole process, and no longer says it is about a RACI
+  const gone = { ...f, nodes: f.nodes.filter((n) => n.id !== step.id), edges: [] }
+  const orphan = applyImport(gone, planImport(back, [{ path: 'a.raci.json', file: gone }]))
+  assert.equal(orphan.comments?.[0].about, undefined)
+})

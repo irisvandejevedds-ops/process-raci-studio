@@ -24,6 +24,11 @@ export interface Settings {
   drawer?: boolean
   panel: boolean
   panelWidth: number
+  /** the file list's width */
+  explorerWidth: number
+  /** the comments panel beside the side panel; undefined means "open when the window is wide" */
+  comments?: boolean
+  commentsWidth: number
   lastPath?: string
   /** the name put on comments written here */
   author?: string
@@ -45,6 +50,8 @@ export const DEFAULTS: Settings = {
   rules: {},
   panel: true,
   panelWidth: 460,
+  explorerWidth: 280,
+  commentsWidth: 340,
 }
 
 const KEY = 'raci.settings.v1'

@@ -14,11 +14,12 @@ import { byStep, validate, type Issue } from './validate'
 import { Canvas, type CanvasApi, type ContextTarget, type Selection } from './ui/Canvas'
 import { HelpDialog, InfoDialog, NewDialog, SettingsDialog } from './ui/Dialogs'
 import { Editor, GroupEditor } from './ui/Editor'
-import { RecordsPanel } from './ui/Records'
+import { ProcessOutline, RecordsPanel } from './ui/Records'
 import { recordsOf, type RecordRow } from './records'
-import { CommentsPanel, ReviewImportDialog } from './ui/Comments'
+import { ReviewImportDialog, StudioComments, type About } from './ui/Comments'
+import { Dock } from './ui/Dock'
 import { ReviewExportDialog } from './ui/Review'
-import { applyImport, totalOpen } from './comments'
+import { applyImport, totalOpen, type Target } from './comments'
 import { Explorer } from './ui/Explorer'
 import { Icon } from './ui/icons'
 import { ContextMenu, KitProvider, Menu, plural, printHtml, today, useKit, useWide, type MenuItem } from './ui/kit'
@@ -55,7 +56,7 @@ const importable = (text: string) => {
   }
 }
 
-const TABS: [Tab, string][] = [['matrix', 'RACI'], ['details', 'Details'], ['comments', 'Comments'], ['records', 'Documents'], ['problems', 'Problems'], ['json', 'JSON']]
+const TABS: [Tab, string][] = [['matrix', 'RACI'], ['details', 'Details'], ['comments', 'Comments'], ['records', 'Records'], ['problems', 'Problems'], ['json', 'JSON']]
 
 /** True while the person is typing in a field, so single-key shortcuts must stay out of the way. */
 const typing = (t: EventTarget | null) => {
@@ -126,9 +127,11 @@ function Shell() {
   }, [file, selection, group])
 
   const showPanel = useCallback((next: Tab) => {
+    // beside the side panel the comments have a panel of their own
+    if (next === 'comments' && wide) return set({ comments: true })
     setTab(next)
     if (!settings.panel) set({ panel: true })
-  }, [settings.panel, set])
+  }, [settings.panel, set, wide])
 
   // ---- editing actions ----
 
@@ -631,36 +634,68 @@ function Shell() {
   const processList = useMemo(() => procs.map((p) => ({ id: p.file.id, name: p.file.name ?? p.file.id })), [procs])
   const processNames = useMemo(() => new Map(processList.map((p) => [p.id, p.name])), [processList])
   const records = useMemo(() => recordsOf(procs), [procs])
-  const [pendingStep, setPendingStep] = useState<string>()
-  const openProcess = useCallback(async (id: string, step?: string) => {
+  const [pendingSel, setPendingSel] = useState<NonNullable<Selection>>()
+  const openProcess = useCallback(async (id: string, sel?: NonNullable<Selection>) => {
     const hit = procs.find((p) => p.file.id === id)
     if (!hit) return
     if (hit.path !== s.path) await s.openPath(hit.path)
-    setPendingStep(step)
+    setPendingSel(sel)
   }, [procs, s])
   useEffect(() => {
-    if (!pendingStep || !file.nodes.some((n) => n.id === pendingStep)) return
-    setSelection({ kind: 'step', id: pendingStep })
-    setTab('details')
-    setTimeout(() => canvas.current?.reveal(pendingStep), 120)
-    setPendingStep(undefined)
-  }, [pendingStep, file])
-  const status = statusText(s, settings.autosave)
-  const startResize = (e: React.PointerEvent) => {
-    e.preventDefault()
-    const move = (ev: PointerEvent) => set({ panelWidth: Math.round(Math.max(320, Math.min(760, window.innerWidth - ev.clientX))) })
-    const up = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-  }
+    if (!pendingSel) return
+    const here = pendingSel.kind === 'step' ? file.nodes.some((n) => n.id === pendingSel.id) : file.edges.some((e) => e.id === pendingSel.id)
+    if (!here) return
+    setSelection(pendingSel)
+    // on the RACI or Records tab the pick is for commenting on that, so stay there
+    setTab((t) => (t === 'records' || t === 'matrix' ? t : 'details'))
+    if (pendingSel.kind === 'step') setTimeout(() => canvas.current?.reveal(pendingSel.id), 120)
+    setPendingSel(undefined)
+  }, [pendingSel, file])
 
+  // ---- comments: what is being commented on, and a panel for them ----
+  const curIdx = procs.findIndex((p) => p.path === s.path)
+  const cStep = selection?.kind === 'step' ? file.nodes.find((n) => n.id === selection.id) : undefined
+  const cLink = selection?.kind === 'link' ? file.edges.find((e) => e.id === selection.id) : undefined
+  const cAbout: About = cStep && tab === 'matrix' && !['start', 'end', 'document'].includes(cStep.type) ? 'raci' : cStep && tab === 'records' && cStep.type === 'document' ? 'record' : undefined
+  const cTarget: Target = cStep ? { kind: 'step', id: cStep.id } : cLink ? { kind: 'link', id: cLink.id } : { kind: 'process' }
+  const stepOf = (f: { nodes: { id: string; label: string }[] }, id: string) => f.nodes.find((n) => n.id === id)?.label || id
+  const cLabel = cStep ? `“${cStep.label || 'Untitled step'}”${cAbout === 'raci' ? ' (RACI)' : cAbout === 'record' ? ' (record)' : ''}` : cLink ? `the link ${stepOf(file, cLink.source)} → ${stepOf(file, cLink.target)}` : 'the whole process'
+  const commentsOpen = settings.comments ?? window.innerWidth >= 1500
+  const patchAt = (i: number, fn: (f: typeof file) => typeof file) => {
+    const hit = procs[i]
+    if (!hit) return
+    if (hit.path === s.path) edit(fn)
+    else void s.patchProcess(hit.path, fn, 'Update comments')
+  }
+  const goComment = (i: number, t: Target, a: About) => {
+    const hit = procs[i]
+    if (!hit) return
+    setTab(a === 'raci' ? 'matrix' : a === 'record' ? 'records' : 'details')
+    if (!settings.panel) set({ panel: true })
+    if (t.kind === 'process') {
+      if (hit.path !== s.path) void s.openPath(hit.path)
+      else setSelection(null)
+      return
+    }
+    void openProcess(hit.file.id, { kind: t.kind, id: t.id })
+  }
+  // when the window widens the comments move out to their own panel
+  useEffect(() => { if (wide && tab === 'comments') setTab('matrix') }, [wide, tab])
+  // the side panel grows to fit its table, but never past leaving the diagram some room
+  useEffect(() => {
+    if (!wide || !s.open) return
+    const want = tab === 'records' ? 760 : tab === 'matrix' ? Math.min(760, Math.max(460, 220 + file.roles.length * 72)) : 0
+    if (!want) return
+    const room = window.innerWidth - (explorer ? settings.explorerWidth : 34) - (commentsOpen ? settings.commentsWidth : 34) - 340
+    const target = Math.min(want, Math.max(400, room))
+    if (settings.panelWidth < target) set({ panelWidth: target })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab])
+  const status = statusText(s, settings.autosave)
   const panel = (
-    <section className="panel" aria-label="Side panel" style={wide ? { width: settings.panelWidth } : undefined}>
+    <section className="panel" aria-label="Side panel">
       <div className="tabs" role="tablist" aria-label="Side panel">
-        {TABS.map(([id, label]) => (
+        {TABS.filter(([id]) => !wide || id !== 'comments').map(([id, label]) => (
           <button key={id} role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls="panel-body" onClick={() => setTab(id)}>
             {label}
             {id === 'comments' && commentCount > 0 && <span className="count bad">{commentCount}</span>}
@@ -710,20 +745,8 @@ function Shell() {
             onOpenProcess={(id) => void openProcess(id)}
           />
         )}
-        {tab === 'records' && <RecordsPanel rows={records} loading={othersBusy} onOpen={(r: RecordRow) => void openProcess(r.process, r.step)} />}
-        {tab === 'comments' && (
-          <CommentsPanel
-            file={file}
-            onEdit={edit}
-            onImport={() => setDialog({ kind: 'comments' })}
-            onPick={(t) => {
-              if (t.kind === 'process') return
-              setSelection({ kind: t.kind, id: t.id })
-              if (t.kind === 'step') canvas.current?.reveal(t.id)
-              setTab('details')
-            }}
-          />
-        )}
+        {tab === 'records' && <RecordsPanel rows={records} loading={othersBusy} onOpen={(r: RecordRow) => void openProcess(r.process, { kind: 'step', id: r.step })} />}
+        {tab === 'comments' && <StudioComments procs={procs} at={curIdx} target={cTarget} about={cAbout} label={cLabel} picked={!!selection} onClearPick={() => select(null)} onPatch={patchAt} onGo={goComment} onImport={() => setDialog({ kind: 'comments' })} />}
         {tab === 'problems' && (
           <Problems
             issues={issues}
@@ -739,6 +762,18 @@ function Shell() {
         {tab === 'json' && <JsonPanel file={file} path={s.path} onApply={(next) => edit(() => next)} />}
       </div>
     </section>
+  )
+
+  const explorerEl = (
+    <Explorer
+      s={s}
+      showImportable={settings.showImportable}
+      rules={settings.rules}
+      onNew={(folder) => setDialog({ kind: 'new', folder })}
+      onImport={() => setDialog({ kind: 'import' })}
+      onGitHub={(prefill) => setDialog({ kind: 'github', prefill })}
+      onClose={wide ? undefined : () => setOverlay(false)}
+    />
   )
 
   return (
@@ -793,17 +828,16 @@ function Shell() {
 
       <div className="body">
         {explorer && !wide && <div className="scrim" onClick={() => setOverlay(false)} />}
-        {explorer && (
-          <Explorer
-            s={s}
-            showImportable={settings.showImportable}
-            rules={settings.rules}
-            onNew={(folder) => setDialog({ kind: 'new', folder })}
-            onImport={() => setDialog({ kind: 'import' })}
-            onGitHub={(prefill) => setDialog({ kind: 'github', prefill })}
-            onClose={wide ? undefined : () => setOverlay(false)}
-          />
-        )}
+        {wide
+          ? (
+            <Dock title="Files" side="left" open={explorer} onToggle={toggleFiles} width={settings.explorerWidth} onWidth={(n) => set({ explorerWidth: n })}>
+              <div className="files-dock">
+                <ProcessOutline procs={procs} current={s.path} onOpen={(p) => void s.openPath(p)} />
+                {explorerEl}
+              </div>
+            </Dock>
+          )
+          : explorer && explorerEl}
         <main className="work">
           {open ? (
             <>
@@ -846,11 +880,16 @@ function Shell() {
                 )}
                 {!wide && <button className="fab" aria-label="Add a step" onClick={() => addAfter()}><Icon name="plus" size={22} /></button>}
               </div>
-              {panelOn && wide && <div className="resizer" role="separator" aria-orientation="vertical" aria-label="Resize the side panel" tabIndex={0} onPointerDown={startResize} onKeyDown={(e) => {
-                if (e.key === 'ArrowLeft') set({ panelWidth: Math.min(760, settings.panelWidth + 24) })
-                if (e.key === 'ArrowRight') set({ panelWidth: Math.max(320, settings.panelWidth - 24) })
-              }} />}
-              {panelOn && panel}
+              {wide
+                ? (
+                  <>
+                    <Dock title="Details" side="right" open={panelOn} onToggle={() => set({ panel: !panelOn })} width={settings.panelWidth} onWidth={(n) => set({ panelWidth: n })}>{panel}</Dock>
+                    <Dock title="Comments" side="right" open={commentsOpen} onToggle={() => set({ comments: !commentsOpen })} width={settings.commentsWidth} onWidth={(n) => set({ commentsWidth: n })} badge={commentCount}>
+                      <StudioComments procs={procs} at={curIdx} target={cTarget} about={cAbout} label={cLabel} picked={!!selection} onClearPick={() => select(null)} onPatch={patchAt} onGo={goComment} onImport={() => setDialog({ kind: 'comments' })} />
+                    </Dock>
+                  </>
+                )
+                : panelOn && panel}
             </>
           ) : (
             <Welcome

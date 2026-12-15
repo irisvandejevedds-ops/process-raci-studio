@@ -117,7 +117,7 @@ export function parseReview(text: string): ReviewFile {
       processName: typeof i.processName === 'string' ? i.processName : undefined,
       ...(typeof i.step === 'string' ? { step: i.step } : typeof i.link === 'string' ? { link: i.link } : {}),
       label: typeof i.label === 'string' ? i.label : undefined,
-      comment: { id: c.id, author: typeof c.author === 'string' && c.author ? c.author : String(d.author || 'Reviewer'), at: typeof c.at === 'string' ? c.at : String(d.created ?? ''), text: c.text.trim() },
+      comment: { id: c.id, author: typeof c.author === 'string' && c.author ? c.author : String(d.author || 'Reviewer'), at: typeof c.at === 'string' ? c.at : String(d.created ?? ''), text: c.text.trim(), ...(c.about === 'raci' || c.about === 'record' ? { about: c.about } : {}) },
     })
   }
   return { kind: COMMENTS_KIND, version: 1, author: String(d.author ?? ''), created: String(d.created ?? ''), items }
@@ -165,7 +165,9 @@ export function applyImport(file: ProcessFile, picked: PlanItem[]): ProcessFile 
   for (const p of picked) {
     if (!p.target || p.state === 'already' || p.state === 'no-process') continue
     if (commentsOf(out, p.target).some((c) => c.id === p.item.comment.id)) continue
-    const c = p.state === 'orphan' && p.item.label ? { ...p.item.comment, text: `(On “${p.item.label}”, which is no longer here.) ${p.item.comment.text}` } : p.item.comment
+    // a comment about a step's RACI or record only means that while the step is there
+    const { about: _about, ...plain } = p.item.comment
+    const c = p.state === 'orphan' ? { ...plain, text: p.item.label ? `(On “${p.item.label}”, which is no longer here.) ${p.item.comment.text}` : plain.text } : p.item.comment
     out = addComment(out, p.target, c)
   }
   return out

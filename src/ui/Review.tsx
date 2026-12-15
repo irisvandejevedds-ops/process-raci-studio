@@ -1,15 +1,15 @@
 // The review copy: processes baked into the page, read only, where a reviewer adds comments and sends them back.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
-import { allComments, openCount, totalOpen, type Target } from '../comments'
+import { openCount, totalOpen, type Target } from '../comments'
+import { outline } from '../records'
 import { Dock } from './Dock'
-import { when } from './Comments'
 import { bundleText, collectReview, buildReviewFile, makeBundle, parseBundle, type ReviewBundle } from '../comments'
 import { lettersFor, slug } from '../model'
 import { SettingsProvider, useSettings } from '../settings'
 import type { ProcessFile } from '../types'
 import { Canvas, type Selection } from './Canvas'
-import { CommentThread } from './Comments'
+import { CommentList, CommentThread } from './Comments'
 import { Icon } from './icons'
 import { Dialog, KitProvider, download, plural, useKit, useWide } from './kit'
 import { LETTER_NAMES, LETTER_ORDER } from './Matrix'
@@ -110,62 +110,10 @@ export function ReviewExportDialog(props: { load(): Promise<{ path: string; file
 
 const saveKey = (id: string) => `review.${id}`
 
-/** The processes as an outline: the ones nothing opens at the top, and under each the processes its steps open. */
-export function outline(files: ProcessFile[]): { index: number; depth: number }[] {
-  const at = new Map(files.map((f, i) => [f.id, i]))
-  const opened = new Set(files.flatMap((f) => f.nodes.map((n) => n.opens).filter((x): x is string => !!x && at.has(x) && x !== f.id)))
-  const out: { index: number; depth: number }[] = []
-  const seen = new Set<number>()
-  const walk = (i: number, depth: number) => {
-    if (seen.has(i)) return
-    seen.add(i)
-    out.push({ index: i, depth })
-    for (const n of files[i].nodes) if (n.opens && at.has(n.opens)) walk(at.get(n.opens)!, depth + 1)
-  }
-  files.forEach((f, i) => { if (!opened.has(f.id)) walk(i, 0) })
-  files.forEach((_, i) => walk(i, 0))
-  return out
-}
-
 type DetailTab = 'step' | 'raci' | 'records'
 type About = 'raci' | 'record' | undefined
 
-const sameTarget = (a: Target, b: Target) => a.kind === b.kind && (a.kind === 'process' || (b.kind !== 'process' && a.id === b.id))
 const aboutText = (a: About) => (a === 'raci' ? ' (RACI)' : a === 'record' ? ' (record)' : '')
-
-/** Every comment the reviewer has written, for this process or for all of them. The one for the selected thing is marked. */
-function ReviewComments(props: { files: ProcessFile[]; at: number; target: Target; about: About; onGo(processIndex: number, target: Target, about: About): void }) {
-  const [scope, setScope] = useState<'this' | 'all'>('this')
-  const rows = props.files.flatMap((f, i) => (scope === 'this' && i !== props.at ? [] : allComments(f).map((x) => ({ ...x, i, process: f.name ?? f.id }))))
-  const picked = (r: (typeof rows)[number]) => r.i === props.at && sameTarget(r.target, props.target) && r.comment.about === props.about
-  const mark = useRef<HTMLLIElement>(null)
-  useEffect(() => { mark.current?.scrollIntoView({ block: 'nearest' }) }, [props.target, props.about, props.at, scope])
-  return (
-    <section className="review-comments" aria-label="All comments">
-      <span className="seg" role="group" aria-label="Which comments">
-        <button aria-pressed={scope === 'this'} onClick={() => setScope('this')}>Just this process</button>
-        <button aria-pressed={scope === 'all'} onClick={() => setScope('all')}>All comments</button>
-      </span>
-      {rows.length === 0 && <p className="hint">{scope === 'this' ? 'No comments on this process yet.' : 'No comments yet.'}</p>}
-      <ul className="comment-list">
-        {rows.map((r) => {
-          const hit = picked(r)
-          return (
-            <li key={r.comment.id} ref={hit ? mark : undefined} className={`comment${r.comment.resolved ? ' resolved' : ''}${hit ? ' picked' : ''}`}>
-              <div className="comment-head">
-                <b>{r.comment.author || 'Someone'}</b>
-                <span className="muted">{when(r.comment.at)}</span>
-                {r.comment.about && <span className="about-tag">{r.comment.about === 'raci' ? 'RACI' : 'Record'}</span>}
-              </div>
-              <p>{r.comment.text}</p>
-              <button className="link" onClick={() => props.onGo(r.i, r.target, r.comment.about)}>{scope === 'all' ? `${r.process} · ` : ''}{r.target.kind === 'process' ? 'Whole process' : r.label}</button>
-            </li>
-          )
-        })}
-      </ul>
-    </section>
-  )
-}
 
 function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
   const kit = useKit()
@@ -414,7 +362,7 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
           <div className="dock-pad">
             <CommentThread file={file} target={target} about={about} list={[]} onEdit={edit} heading={`Comment on ${targetLabel}`} reviewer />
             {selection && <button className="link" onClick={() => choose(null)}>Comment on the whole process instead</button>}
-            <ReviewComments files={files} at={at} target={target} about={about} onGo={(i, t, a) => jump(i, t, a)} />
+            <CommentList files={files} at={at} target={target} about={about} onGo={(i, t, a) => jump(i, t, a)} />
           </div>
         </Dock>
       </div>

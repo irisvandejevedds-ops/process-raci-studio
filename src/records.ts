@@ -57,3 +57,20 @@ export function safeLink(url: string): string | undefined {
     return undefined
   }
 }
+
+/** The processes as an outline: the ones nothing opens at the top, and under each the processes its steps open. */
+export function outline(files: ProcessFile[]): { index: number; depth: number }[] {
+  const at = new Map(files.map((f, i) => [f.id, i]))
+  const opened = new Set(files.flatMap((f) => f.nodes.map((n) => n.opens).filter((x): x is string => !!x && at.has(x) && x !== f.id)))
+  const out: { index: number; depth: number }[] = []
+  const seen = new Set<number>()
+  const walk = (i: number, depth: number) => {
+    if (seen.has(i)) return
+    seen.add(i)
+    out.push({ index: i, depth })
+    for (const n of files[i].nodes) if (n.opens && at.has(n.opens)) walk(at.get(n.opens)!, depth + 1)
+  }
+  files.forEach((f, i) => { if (!opened.has(f.id)) walk(i, 0) })
+  files.forEach((_, i) => walk(i, 0))
+  return out
+}

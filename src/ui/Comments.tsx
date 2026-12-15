@@ -78,6 +78,38 @@ export function CommentThread(props: { file: ProcessFile; target: Target; list: 
 }
 
 /** Every comment in the process, so they can be worked down one by one. */
+/** What the Comments panel holds in the studio: add a comment on whatever is picked, then every comment. */
+export function StudioComments(props: {
+  procs: { path: string; file: ProcessFile }[]
+  at: number
+  target: Target
+  about: About
+  label: string
+  picked: boolean
+  onClearPick(): void
+  onPatch(processIndex: number, fn: (f: ProcessFile) => ProcessFile): void
+  onGo(processIndex: number, target: Target, about: About): void
+  onImport(): void
+}) {
+  const file = props.procs[props.at]?.file
+  if (!file) return <div className="dock-pad"><p className="hint">Open a process to comment on it.</p></div>
+  return (
+    <div className="dock-pad">
+      <div className="json-tools"><button className="btn small" onClick={props.onImport}><Icon name="upload" size={14} /> Import comments</button></div>
+      <CommentThread file={file} target={props.target} about={props.about} list={[]} onEdit={(fn) => props.onPatch(props.at, fn)} heading={`Comment on ${props.label}`} />
+      {props.picked && <button className="link" onClick={props.onClearPick}>Comment on the whole process instead</button>}
+      <CommentList
+        files={props.procs.map((p) => p.file)}
+        at={props.at}
+        target={props.target}
+        about={props.about}
+        onGo={props.onGo}
+        actions={{ resolve: (i, t, id, r) => props.onPatch(i, (f) => resolveComment(f, t, id, r)), remove: (i, t, id) => props.onPatch(i, (f) => removeComment(f, t, id)) }}
+      />
+    </div>
+  )
+}
+
 export function CommentsPanel(props: { file: ProcessFile; onEdit: Edit; onPick(t: Target): void; onImport(): void }) {
   const { file } = props
   const [showDone, setShowDone] = useState(false)
@@ -206,7 +238,7 @@ export function ReviewImportDialog(props: {
                   <label className="plan-row">
                     <input type="checkbox" disabled={!can} checked={can && !skip.has(p.key)} onChange={() => toggle(p.key)} />
                     <span>
-                      <span className="muted">{p.item.processName ?? p.item.process} · {p.item.step ? (p.item.label || p.item.step) : p.item.link ? `link ${p.item.label ?? ''}` : 'the whole process'}</span>
+                      <span className="muted">{p.item.processName ?? p.item.process} · {p.item.step ? (p.item.label || p.item.step) : p.item.link ? `link ${p.item.label ?? ''}` : 'the whole process'}{p.item.comment.about === 'raci' ? ' (RACI)' : p.item.comment.about === 'record' ? ' (record)' : ''}</span>
                       <span className="plan-text">{p.item.comment.text}</span>
                       {note && <span className="hint">{note}</span>}
                     </span>
@@ -218,5 +250,56 @@ export function ReviewImportDialog(props: {
         </>
       )}
     </Dialog>
+  )
+}
+
+// ---- the list of all comments, for the review copy and for the studio ----
+
+export type About = 'raci' | 'record' | undefined
+export const sameTarget = (a: Target, b: Target) => a.kind === b.kind && (a.kind === 'process' || (b.kind !== 'process' && a.id === b.id))
+
+export interface CommentActions {
+  resolve(processIndex: number, target: Target, id: string, resolved: boolean): void
+  remove(processIndex: number, target: Target, id: string): void
+}
+
+/** Every comment, for this process or for all of them. The one for the selected thing is marked. With actions, comments can be resolved and deleted. */
+export function CommentList(props: { files: ProcessFile[]; at: number; target: Target; about: About; onGo(processIndex: number, target: Target, about: About): void; actions?: CommentActions }) {
+  const [scope, setScope] = useState<'this' | 'all'>('this')
+  const [showDone, setShowDone] = useState(false)
+  const all = props.files.flatMap((f, i) => (scope === 'this' && i !== props.at ? [] : allComments(f).map((x) => ({ ...x, i, process: f.name ?? f.id }))))
+  const done = all.filter((r) => r.comment.resolved).length
+  const rows = props.actions && !showDone ? all.filter((r) => !r.comment.resolved) : all
+  const picked = (r: (typeof rows)[number]) => r.i === props.at && sameTarget(r.target, props.target) && r.comment.about === props.about
+  const mark = useRef<HTMLLIElement>(null)
+  useEffect(() => { mark.current?.scrollIntoView({ block: 'nearest' }) }, [props.target, props.about, props.at, scope])
+  return (
+    <section className="review-comments" aria-label="All comments">
+      <span className="seg" role="group" aria-label="Which comments">
+        <button aria-pressed={scope === 'this'} onClick={() => setScope('this')}>Just this process</button>
+        <button aria-pressed={scope === 'all'} onClick={() => setScope('all')}>All comments</button>
+      </span>
+      {props.actions && done > 0 && <label className="inline"><input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> Show {plural(done, 'resolved comment')}</label>}
+      {rows.length === 0 && <p className="hint">{scope === 'this' ? 'No comments on this process yet.' : 'No comments yet.'}</p>}
+      <ul className="comment-list">
+        {rows.map((r) => {
+          const hit = picked(r)
+          return (
+            <li key={`${r.i}:${r.comment.id}`} ref={hit ? mark : undefined} className={`comment${r.comment.resolved ? ' resolved' : ''}${hit ? ' picked' : ''}`}>
+              <div className="comment-head">
+                <b>{r.comment.author || 'Someone'}</b>
+                <span className="muted">{when(r.comment.at)}</span>
+                {r.comment.about && <span className="about-tag">{r.comment.about === 'raci' ? 'RACI' : 'Record'}</span>}
+                <span className="spacer" />
+                {props.actions && <button className="link" onClick={() => props.actions!.resolve(r.i, r.target, r.comment.id, !r.comment.resolved)}>{r.comment.resolved ? 'Reopen' : 'Resolve'}</button>}
+                {props.actions && <button className="icon-btn small danger" aria-label="Delete this comment" title="Delete this comment" onClick={() => props.actions!.remove(r.i, r.target, r.comment.id)}><Icon name="close" size={14} /></button>}
+              </div>
+              <p>{r.comment.text}</p>
+              <button className="link" onClick={() => props.onGo(r.i, r.target, r.comment.about)}>{scope === 'all' ? `${r.process} · ` : ''}{r.target.kind === 'process' ? 'Whole process' : r.label}</button>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
   )
 }

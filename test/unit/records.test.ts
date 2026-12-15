@@ -49,3 +49,15 @@ test('the register lists every document block across processes and exports CSV',
   assert.equal(safeLink('javascript:alert(1)'), undefined)
   assert.equal(safeLink('https://example.com/x'), 'https://example.com/x')
 })
+
+test('the outline puts a process under the one that opens it', async () => {
+  const { outline } = await import('../../src/records')
+  const a = { ...base(), id: 'overview' }
+  const b = { ...base(), id: 'returns' }
+  const c = { ...base(), id: 'alone' }
+  a.nodes[0].opens = 'returns'
+  assert.deepEqual(outline([b, c, a]).map((x) => [x.index, x.depth]), [[1, 0], [2, 0], [0, 1]])
+  // a loop does not run forever
+  b.nodes[0].opens = 'overview'
+  assert.equal(outline([a, b]).length, 2)
+})

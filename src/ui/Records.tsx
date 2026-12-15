@@ -1,5 +1,5 @@
 // Record management: the register of every document block, and the pieces the step editor uses for one.
-import { recordsCsv, safeLink, type RecordRow } from '../records'
+import { outline, recordsCsv, safeLink, type RecordRow } from '../records'
 import { lettersFor } from '../model'
 import type { ProcessFile } from '../types'
 import { Icon } from './icons'
@@ -89,5 +89,20 @@ export function RaciTable({ file, picked, counts, onPick }: { file: ProcessFile;
         </tbody>
       </table>
     </div>
+  )
+}
+
+/** The processes as an outline by what opens what, above the file list. Shown only when some step opens another process. */
+export function ProcessOutline({ procs, current, onOpen }: { procs: { path: string; file: ProcessFile }[]; current?: string; onOpen(path: string): void }) {
+  const tree = outline(procs.map((p) => p.file))
+  if (!tree.some((t) => t.depth > 0)) return null
+  return (
+    <nav className="process-outline" aria-label="Linked processes">
+      <b>Linked processes</b>
+      {tree.map(({ index, depth }) => {
+        const p = procs[index]
+        return <button key={p.path} className={`nav-item${p.path === current ? ' current' : ''}`} style={{ paddingLeft: 10 + depth * 16 }} aria-current={p.path === current ? 'page' : undefined} onClick={() => onOpen(p.path)}><span>{p.file.name ?? p.file.id}</span></button>
+      })}
+    </nav>
   )
 }
