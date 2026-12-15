@@ -11,7 +11,7 @@ import { Dialog, plural, useKit } from './kit'
 
 type Edit = (fn: (f: ProcessFile) => ProcessFile, key?: string) => void
 
-const when = (iso: string) => {
+export const when = (iso: string) => {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 }

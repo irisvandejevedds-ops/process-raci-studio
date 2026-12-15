@@ -605,3 +605,13 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .records th, .records td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--line-soft); }
 .records th { color: var(--muted); font-weight: 600; white-space: nowrap; }
 .records .doc-name { font-weight: 600; }
+
+/* the reviewer's list of all comments */
+.review-comments { display: grid; gap: 6px; }
+.review-comments-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.seg button { border: 0; background: var(--surface); color: var(--ink); padding: 4px 10px; font: inherit; font-size: 0.85rem; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed='true'] { background: var(--accent); color: #fff; }
+.comment.picked { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); background: var(--accent-soft); }
+.comment .link { font-size: 0.85rem; }
