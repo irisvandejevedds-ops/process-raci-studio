@@ -13,7 +13,8 @@ import { CommentList, CommentThread } from './Comments'
 import { Icon } from './icons'
 import { Dialog, KitProvider, download, plural, useKit, useWide } from './kit'
 import { LETTER_NAMES, LETTER_ORDER } from './Matrix'
-import { LinkText, RaciTable, RecordsTable } from './Records'
+import { RaciTable, RecordsTable } from './Records'
+import { StepFacts } from './StepFacts'
 import { recordsOf, type RecordRow } from '../records'
 
 const NOOP = () => {}
@@ -311,30 +312,7 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
                   </div>
                 )}
                 {step && (
-                  <div className="editor" aria-label="Step">
-                    <h3>{step.label || 'Untitled step'}</h3>
-                    <p className="muted">{step.type}{laneName ? ` · ${laneName}` : ''}{step.sla ? ` · ${step.sla}` : ''}</p>
-                    {step.type === 'document' && (
-                      <dl className="review-meta">
-                        {([['Responsible', step.record?.responsible], ['Readers', step.record?.readers], ['Editors', step.record?.editors]] as const).map(([k, ids]) => (
-                          <div key={k}><dt>{k}</dt><dd>{(ids ?? []).map((id) => roleNames.get(id) ?? id).join(', ') || '—'}</dd></div>
-                        ))}
-                        <div><dt>Link</dt><dd><LinkText url={step.record?.link ?? ''} /></dd></div>
-                      </dl>
-                    )}
-                    {step.opens && (
-                      <p>{processNames.has(step.opens)
-                        ? <button className="btn small" onClick={() => goTo(step.opens!)}><Icon name="external" size={14} /> Open “{processNames.get(step.opens)}”</button>
-                        : <span className="muted">This step opens another process, which is not in this copy.</span>}</p>
-                    )}
-                    {step.description && <p>{step.description}</p>}
-                    {step.notes && <p className="muted">{step.notes}</p>}
-                    {Object.keys(step.metadata ?? {}).length > 0 && (
-                      <dl className="review-meta">
-                        {Object.entries(step.metadata!).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{typeof v === 'string' ? v : JSON.stringify(v)}</dd></div>)}
-                      </dl>
-                    )}
-                  </div>
+                  <StepFacts file={file} step={step} roleNames={roleNames} processNames={processNames} onPickStep={(id) => choose({ kind: 'step', id })} onOpenProcess={(id) => goTo(id)} />
                 )}
                 {link && (
                   <div className="editor" aria-label="Link">

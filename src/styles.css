@@ -651,3 +651,34 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .dock .explorer { flex: 1; width: 100%; border-right: 0; }
 .process-outline { display: flex; flex-direction: column; padding: 6px 0; border-bottom: 1px solid var(--line); background: var(--surface-2); max-height: 38%; overflow: auto; flex: none; }
 .process-outline > b { padding: 2px 12px 4px; font-size: 0.8rem; color: var(--muted); }
+
+/* ---- the step panel: sections, fields, connections, field guide ---- */
+.facts { display: flex; flex-direction: column; gap: 12px; }
+.facts header h3 { margin: 0 0 6px; font-size: 1.15rem; line-height: 1.25; }
+.facts .chips { margin: 0; }
+.facts .chip.kind { text-transform: capitalize; background: var(--ink); color: var(--surface); }
+.facts section { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface); }
+.facts section h4 { margin: 0 0 6px; font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.facts section p { margin: 0 0 6px; }
+.facts section p:last-child { margin-bottom: 0; }
+.facts .note { display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border-left: 3px solid var(--line); background: var(--surface-2); border-radius: 0 6px 6px 0; font-size: 0.9rem; }
+.facts .note b { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.facts dl.fields { margin: 0; display: grid; }
+.facts dl.fields > div { display: grid; grid-template-columns: minmax(84px, 34%) 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+.facts dl.fields > div:first-child { border-top: 0; padding-top: 0; }
+.facts dl.fields > div:last-child { padding-bottom: 0; }
+.facts dl.fields dt { color: var(--muted); font-size: 0.86rem; cursor: help; }
+.facts dl.fields dd { margin: 0; overflow-wrap: anywhere; }
+.facts .flows { display: grid; gap: 10px; }
+.facts .flows b { font-size: 0.82rem; color: var(--muted); }
+.facts .flows ul { margin: 2px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.facts .flows li { padding-left: 10px; border-left: 3px solid var(--line); }
+.facts .flows .cond { display: block; font-size: 0.82rem; color: var(--muted); }
+.facts .opens { margin-top: 10px; }
+.facts .basis { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.82rem; background: var(--surface-2); border: 1px solid var(--line); }
+.facts .basis.assumed { background: #fdebd0; border-color: #e8c48f; color: #7a3e00; }
+.facts .guide { border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); padding: 8px 12px; font-size: 0.88rem; }
+.facts .guide summary { cursor: pointer; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.facts .guide dl { margin: 8px 0 0; display: grid; gap: 6px; }
+.facts .guide dt { font-weight: 600; }
+.facts .guide dd { margin: 0; color: var(--muted); }
