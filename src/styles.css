@@ -567,20 +567,21 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .plan-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---- the review copy ---- */
-.review-app { display: grid; grid-template-rows: auto auto 1fr; height: 100vh; background: var(--bg); }
+.review-app { display: flex; flex-direction: column; height: 100vh; background: var(--bg); }
 .review-app .bar { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .review-app .spacer { flex: 1; }
 .review-title { font-size: 1.05rem; }
 .review-note { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; padding: 8px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--line-soft); }
-.review-main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
-.review-canvas { position: relative; min-height: 0; min-width: 0; }
+.review-main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); min-height: 0; }
+.review-canvas { position: relative; min-height: 0; min-width: 0; height: 100%; }
+.review-canvas > div { height: 100%; }
 .review-panel { overflow: auto; border-left: 1px solid var(--line); background: var(--surface); width: auto !important; }
 .review-panel .panel-body { padding: 12px; display: grid; gap: 12px; align-content: start; }
 .review-raci { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .review-app .step-add { display: none; }
 /* the dots must stay in the layout or the links cannot find where to start; they are only made invisible */
 .review-app .react-flow__handle { opacity: 0; pointer-events: none; }
-@media (max-width: 860px) { .review-main { grid-template-columns: 1fr; grid-template-rows: 55% 45%; } .review-panel { border-left: 0; border-top: 1px solid var(--line); } }
+@media (max-width: 860px) { .review-main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 55fr) minmax(0, 45fr); } .review-panel { border-left: 0; border-top: 1px solid var(--line); } }
 .review-meta { margin: 0; display: grid; gap: 2px; font-size: 0.9rem; }
 .review-meta div { display: flex; gap: 8px; }
 .review-meta dt { color: var(--muted); min-width: 70px; }
