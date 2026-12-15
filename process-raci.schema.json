@@ -147,6 +147,7 @@
                 "start",
                 "task",
                 "decision",
+                "document",
                 "end"
               ]
             },
@@ -213,6 +214,29 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/comment"
+          }
+        },
+        "opens": {
+          "$ref": "#/$defs/id",
+          "description": "The id of another process that this step stands for."
+        },
+        "record": {
+          "type": "object",
+          "description": "On a document block: who looks after it, who may read and edit it, and where it lives. The description is the step description.",
+          "additionalProperties": false,
+          "properties": {
+            "responsible": {
+              "$ref": "#/$defs/roleRefs"
+            },
+            "readers": {
+              "$ref": "#/$defs/roleRefs"
+            },
+            "editors": {
+              "$ref": "#/$defs/roleRefs"
+            },
+            "link": {
+              "type": "string"
+            }
           }
         }
       }

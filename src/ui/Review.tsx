@@ -10,6 +10,8 @@ import { CommentThread } from './Comments'
 import { Icon } from './icons'
 import { Dialog, KitProvider, download, plural, useKit, useWide } from './kit'
 import { LETTER_NAMES, LETTER_ORDER } from './Matrix'
+import { LinkText, RecordsTable } from './Records'
+import { recordsOf, type RecordRow } from '../records'
 
 const NOOP = () => {}
 const SETTINGS = { edgeStyle: 'smoothstep', snap: false, minimap: false, nodeDetail: 'responsible' } as const
@@ -57,6 +59,8 @@ export function ReviewExportDialog(props: { load(): Promise<{ path: string; file
   const [note, setNote] = useState('')
   useEffect(() => { void props.load().then(setHomes).catch(() => setHomes([])) }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const picked = (homes ?? []).filter((h) => !skip.has(h.path))
+  const have = new Set(picked.map((h) => h.file.id))
+  const broken = picked.flatMap((h) => h.file.nodes.filter((n) => n.opens && !have.has(n.opens)).map((n) => `“${n.label}” in ${h.file.name ?? h.file.id} opens a process that is not included`))
   const make = () => {
     try {
       const bundle = makeBundle(picked.map((h) => h.file), { title, from, note })
@@ -93,6 +97,7 @@ export function ReviewExportDialog(props: { load(): Promise<{ path: string; file
           </label>
         ))}
         <p className="hint">Comments you already have on these are left out of the copy.</p>
+        {broken.length > 0 && <p className="problem" role="note">{broken.slice(0, 3).join('; ')}{broken.length > 3 ? ` and ${broken.length - 3} more` : ''}. Tick those processes too, or the link will be greyed out for the reviewer.</p>}
       </fieldset>
     </Dialog>
   )
@@ -116,7 +121,27 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
   const [at, setAt] = useState(0)
   const [selection, setSelection] = useState<Selection>(null)
   const [note, setNote] = useState(!!bundle.note)
+  const [trail, setTrail] = useState<number[]>([])
+  const [register, setRegister] = useState(false)
   const file = files[at] ?? files[0]
+  const processNames = useMemo(() => new Map(files.map((f) => [f.id, f.name ?? f.id])), [files])
+  const rows = useMemo(() => recordsOf(files.map((f) => ({ file: f }))), [files])
+  // go to another process (a step that opens it, or a document in the register), and remember where we came from
+  const goTo = (id: string, stepId?: string) => {
+    const i = files.findIndex((f) => f.id === id)
+    if (i < 0 || i === at && !stepId) return
+    if (i !== at) setTrail((t) => [...t, at])
+    setAt(i)
+    setRegister(false)
+    setSelection(stepId ? { kind: 'step', id: stepId } : null)
+  }
+  const back = () => {
+    const prev = trail[trail.length - 1]
+    if (prev === undefined) return
+    setTrail((t) => t.slice(0, -1))
+    setAt(prev)
+    setSelection(null)
+  }
   const first = useRef(true)
 
   // a reviewer's comments are kept in their browser as they go, so closing the tab loses nothing
@@ -156,12 +181,14 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
         <b className="review-title">{bundle.title}</b>
         {files.length > 1
           ? (
-            <select aria-label="Process" value={at} onChange={(e) => (setAt(Number(e.target.value)), setSelection(null))}>
+            <select aria-label="Process" value={at} onChange={(e) => (setTrail([]), setRegister(false), setAt(Number(e.target.value)), setSelection(null))}>
               {files.map((f, i) => <option key={f.id} value={i}>{f.name ?? f.id}</option>)}
             </select>
           )
           : <span>{file.name ?? file.id}</span>}
+        {trail.length > 0 && <button className="btn" onClick={back}>← Back to {files[trail[trail.length - 1]]?.name ?? 'previous'}</button>}
         <span className="spacer" />
+        {rows.length > 0 && <button className="btn" aria-pressed={register} onClick={() => (setRegister((v) => !v), setSelection(null))}><Icon name="doc" size={16} /> Documents ({rows.length})</button>}
         <button className="btn primary" onClick={() => void send()}><Icon name="download" size={16} /> Send my comments{mine ? ` (${mine})` : ''}</button>
       </header>
       {note && (
@@ -183,6 +210,8 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
             settings={SETTINGS}
             wide={wide}
             readOnly
+            processNames={processNames}
+            onOpenProcess={(id) => goTo(id)}
             onSelect={setSelection}
             onToggle={NOOP}
             onGroup={NOOP}
@@ -197,21 +226,41 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
         </div>
         <section className="panel review-panel" aria-label="Details and comments">
           <div className="panel-body">
-            {!step && !link && (
+            {register && (
+              <div className="editor" aria-label="Document register">
+                <h3>Documents</h3>
+                <p className="hint">Every document block in this review. Click one to see it in its process.</p>
+                <RecordsTable rows={rows} onOpen={(r: RecordRow) => goTo(r.process, r.step)} />
+              </div>
+            )}
+            {!register && !step && !link && (
               <div className="empty">
                 <p><b>Click a step or a link to comment on it.</b></p>
                 <p className="hint">{file.description ?? 'You can look but not change anything. Your comments are saved in this browser as you write them. When you are done, press “Send my comments” and attach the file it saves.'}</p>
               </div>
             )}
-            {step && (
+            {!register && step && (
               <div className="editor" aria-label="Step">
                 <h3>{step.label || 'Untitled step'}</h3>
                 <p className="muted">{step.type}{laneName ? ` · ${laneName}` : ''}{step.sla ? ` · ${step.sla}` : ''}</p>
-                {step.type !== 'start' && step.type !== 'end' && (
+                {step.type !== 'start' && step.type !== 'end' && step.type !== 'document' && (
                   <ul className="review-raci">
                     {file.roles.map((r) => ({ r, have: lettersFor(step, r.id) })).filter((x) => x.have.length).map(({ r, have }) => <li key={r.id}><b>{r.name}</b> {LETTER_ORDER.filter((l) => have.includes(l)).map((l) => LETTER_NAMES[l]).join(', ')}</li>)}
                     {file.roles.every((r) => !lettersFor(step, r.id).length) && <li className="muted">No one assigned yet</li>}
                   </ul>
+                )}
+                {step.type === 'document' && (
+                  <dl className="review-meta">
+                    {([['Responsible', step.record?.responsible], ['Readers', step.record?.readers], ['Editors', step.record?.editors]] as const).map(([k, ids]) => (
+                      <div key={k}><dt>{k}</dt><dd>{(ids ?? []).map((id) => roleNames.get(id) ?? id).join(', ') || '—'}</dd></div>
+                    ))}
+                    <div><dt>Link</dt><dd><LinkText url={step.record?.link ?? ''} /></dd></div>
+                  </dl>
+                )}
+                {step.opens && (
+                  <p>{processNames.has(step.opens)
+                    ? <button className="btn small" onClick={() => goTo(step.opens!)}><Icon name="external" size={14} /> Open “{processNames.get(step.opens)}”</button>
+                    : <span className="muted">This step opens another process, which is not in this copy.</span>}</p>
                 )}
                 {step.description && <p>{step.description}</p>}
                 {step.notes && <p className="muted">{step.notes}</p>}
@@ -223,14 +272,14 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
                 <CommentThread file={file} target={{ kind: 'step', id: step.id }} list={step.comments ?? []} onEdit={edit} reviewer />
               </div>
             )}
-            {link && (
+            {!register && link && (
               <div className="editor" aria-label="Link">
                 <h3>{stepName(link.source)} → {stepName(link.target)}</h3>
                 {(link.label || link.condition) && <p className="muted">{[link.label, link.condition].filter(Boolean).join(' · ')}</p>}
                 <CommentThread file={file} target={{ kind: 'link', id: link.id }} list={link.comments ?? []} onEdit={edit} reviewer />
               </div>
             )}
-            <CommentThread file={file} target={{ kind: 'process' }} list={file.comments ?? []} onEdit={edit} heading="Comments on the whole process" reviewer />
+            {!register && <CommentThread file={file} target={{ kind: 'process' }} list={file.comments ?? []} onEdit={edit} heading="Comments on the whole process" reviewer />}
           </div>
         </section>
       </div>

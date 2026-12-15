@@ -14,6 +14,8 @@ import { byStep, validate, type Issue } from './validate'
 import { Canvas, type CanvasApi, type ContextTarget, type Selection } from './ui/Canvas'
 import { HelpDialog, InfoDialog, NewDialog, SettingsDialog } from './ui/Dialogs'
 import { Editor, GroupEditor } from './ui/Editor'
+import { RecordsPanel } from './ui/Records'
+import { recordsOf, type RecordRow } from './records'
 import { CommentsPanel, ReviewImportDialog } from './ui/Comments'
 import { ReviewExportDialog } from './ui/Review'
 import { applyImport, totalOpen } from './comments'
@@ -29,7 +31,7 @@ import type { SavedConnection } from './storage/github'
 import { supportsLocalFolders, recentFolders, type RecentFolder } from './storage/local'
 import { savedConnections } from './storage/github'
 
-type Tab = 'matrix' | 'details' | 'comments' | 'problems' | 'json'
+type Tab = 'matrix' | 'details' | 'comments' | 'records' | 'problems' | 'json'
 type Dlg =
   | { kind: 'new'; folder?: string }
   | { kind: 'import'; file?: File; text?: string }
@@ -53,7 +55,7 @@ const importable = (text: string) => {
   }
 }
 
-const TABS: [Tab, string][] = [['matrix', 'RACI'], ['details', 'Details'], ['comments', 'Comments'], ['problems', 'Problems'], ['json', 'JSON']]
+const TABS: [Tab, string][] = [['matrix', 'RACI'], ['details', 'Details'], ['comments', 'Comments'], ['records', 'Documents'], ['problems', 'Problems'], ['json', 'JSON']]
 
 /** True while the person is typing in a field, so single-key shortcuts must stay out of the way. */
 const typing = (t: EventTarget | null) => {
@@ -277,7 +279,7 @@ function Shell() {
   /** The menu for a right click: on a step (or several), a link, or empty space. */
   const openMenu = (target: ContextTarget, at: { x: number; y: number }) => {
     const f = s.getFile()
-    const typeName: Record<string, string> = { task: 'Task', decision: 'Decision', start: 'Start', end: 'End' }
+    const typeName: Record<string, string> = { task: 'Task', decision: 'Decision', document: 'Document', start: 'Start', end: 'End' }
     const lanes = f.lanes ?? []
     let label = 'Menu'
     let items: MenuItem[] = []
@@ -343,6 +345,7 @@ function Shell() {
       items = [
         { label: 'Add a task here', icon: 'plus', onSelect: () => create(undefined, target.at) },
         { label: 'Add a decision here', icon: 'plus', onSelect: () => create(undefined, target.at, 'decision') },
+        { label: 'Add a document here', icon: 'doc', onSelect: () => create(undefined, target.at, 'document') },
         { label: 'Add a start here', icon: 'plus', onSelect: () => create(undefined, target.at, 'start') },
         { label: 'Add an end here', icon: 'plus', onSelect: () => create(undefined, target.at, 'end') },
         'sep',
@@ -411,6 +414,8 @@ function Shell() {
     { id: 'undo', label: 'Undo', hint: 'Ctrl Z', icon: 'undo', disabled: !s.canUndo, run: s.undo },
     { id: 'redo', label: 'Redo', hint: 'Ctrl Shift Z', icon: 'redo', disabled: !s.canRedo, run: s.redo },
     { id: 'add-task', label: 'Add a task', hint: 'N', icon: 'plus', disabled: !open, words: 'step', run: () => addAfter() },
+    { id: 'add-document', label: 'Add a document', icon: 'doc', disabled: !open, words: 'record register file policy template', run: () => addAfter(undefined, 'document') },
+    { id: 'tab-records', label: 'Show the document register', icon: 'doc', disabled: !open, words: 'records documents responsible readers editors', run: () => showPanel('records') },
     { id: 'add-decision', label: 'Add a decision', icon: 'plus', disabled: !open, words: 'step branch yes no', run: () => addAfter(undefined, 'decision') },
     { id: 'add-start', label: 'Add a start', icon: 'plus', disabled: !open, run: () => addAfter(undefined, 'start') },
     { id: 'add-end', label: 'Add an end', icon: 'plus', disabled: !open, run: () => addAfter(undefined, 'end') },
@@ -578,6 +583,7 @@ function Shell() {
         { label: 'Import…', icon: 'upload', onSelect: () => setDialog({ kind: 'import' }) },
         { label: 'Export…', icon: 'download', disabled: !open, onSelect: () => setDialog({ kind: 'export' }) },
         { label: 'Add a decision', icon: 'plus', disabled: !open, onSelect: () => addAfter(undefined, 'decision') },
+        { label: 'Add a document', icon: 'doc', disabled: !open, onSelect: () => addAfter(undefined, 'document') },
         { label: 'Fit the diagram in the window', icon: 'fit', disabled: !open, onSelect: () => canvas.current?.fit() },
         'sep',
       ]
@@ -599,12 +605,46 @@ function Shell() {
   const addItems: MenuItem[] = [
     { label: 'Task', icon: 'plus', hint: 'N', onSelect: () => addAfter() },
     { label: 'Decision', icon: 'plus', onSelect: () => addAfter(undefined, 'decision') },
+    { label: 'Document', icon: 'doc', onSelect: () => addAfter(undefined, 'document') },
     { label: 'Start', icon: 'plus', onSelect: () => addAfter(undefined, 'start') },
     { label: 'End', icon: 'plus', onSelect: () => addAfter(undefined, 'end') },
   ]
 
   const problemCount = issues.length
   const commentCount = useMemo(() => totalOpen(file), [file])
+
+  // every process in the workspace, so steps can open one and the register can list all documents
+  const [others, setOthers] = useState<{ path: string; file: ProcessFile }[]>([])
+  const [othersBusy, setOthersBusy] = useState(false)
+  useEffect(() => {
+    let live = true
+    setOthersBusy(true)
+    void s.listProcesses().then((list) => live && (setOthers(list), setOthersBusy(false)))
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.entries, s.savedAt, s.adapter])
+  const procs = useMemo(() => {
+    if (!s.open || !s.path) return others
+    // the open process counts as it is now, unsaved edits included
+    return others.some((o) => o.path === s.path) ? others.map((o) => (o.path === s.path ? { path: o.path, file } : o)) : [...others, { path: s.path, file }]
+  }, [others, file, s.open, s.path])
+  const processList = useMemo(() => procs.map((p) => ({ id: p.file.id, name: p.file.name ?? p.file.id })), [procs])
+  const processNames = useMemo(() => new Map(processList.map((p) => [p.id, p.name])), [processList])
+  const records = useMemo(() => recordsOf(procs), [procs])
+  const [pendingStep, setPendingStep] = useState<string>()
+  const openProcess = useCallback(async (id: string, step?: string) => {
+    const hit = procs.find((p) => p.file.id === id)
+    if (!hit) return
+    if (hit.path !== s.path) await s.openPath(hit.path)
+    setPendingStep(step)
+  }, [procs, s])
+  useEffect(() => {
+    if (!pendingStep || !file.nodes.some((n) => n.id === pendingStep)) return
+    setSelection({ kind: 'step', id: pendingStep })
+    setTab('details')
+    setTimeout(() => canvas.current?.reveal(pendingStep), 120)
+    setPendingStep(undefined)
+  }, [pendingStep, file])
   const status = statusText(s, settings.autosave)
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault()
@@ -666,8 +706,11 @@ function Shell() {
             onDuplicate={duplicate}
             onAddAfter={(id) => addAfter(id)}
             onSetup={() => setDialog({ kind: 'setup', tab: 'roles' })}
+            processes={processList}
+            onOpenProcess={(id) => void openProcess(id)}
           />
         )}
+        {tab === 'records' && <RecordsPanel rows={records} loading={othersBusy} onOpen={(r: RecordRow) => void openProcess(r.process, r.step)} />}
         {tab === 'comments' && (
           <CommentsPanel
             file={file}
@@ -786,6 +829,8 @@ function Shell() {
                   onCreate={create}
                   onAddAfter={(id) => addAfter(id)}
                   onEditRequest={(sel) => (setSelection(sel), showPanel('details'), askName(sel))}
+                  processNames={processNames}
+                  onOpenProcess={(id) => void openProcess(id)}
                 />
                 {focusRole && (
                   <div className="focus-chip" role="status">

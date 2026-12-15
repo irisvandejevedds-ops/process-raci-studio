@@ -7,6 +7,8 @@ import { CommentThread } from './Comments'
 import { Icon } from './icons'
 import { LETTER_NAMES, LETTER_ORDER } from './Matrix'
 import { plural } from './kit'
+import { RoleChips } from './Records'
+import { LinkText } from './Records'
 
 interface Common {
   file: ProcessFile
@@ -14,7 +16,7 @@ interface Common {
   onSelect(sel: Selection): void
 }
 
-const TYPE_LABEL: Record<string, string> = { task: 'Task', decision: 'Decision', start: 'Start', end: 'End' }
+const TYPE_LABEL: Record<string, string> = { task: 'Task', decision: 'Decision', document: 'Document', start: 'Start', end: 'End' }
 const stepName = (file: ProcessFile, id: string) => file.nodes.find((n) => n.id === id)?.label || id
 
 interface Focus {
@@ -27,6 +29,9 @@ interface Focus {
 
 export function Editor(props: Common & Focus & {
   selection: Selection
+  /** the other processes in the workspace, which a step can open */
+  processes?: { id: string; name: string }[]
+  onOpenProcess?(id: string): void
   issues: Issue[]
   onDelete(sel: NonNullable<Selection>): void
   onDuplicate(id: string): void
@@ -132,6 +137,8 @@ export function GroupEditor(props: {
 
 function StepEditor(props: Common & Focus & {
   step: Step
+  processes?: { id: string; name: string }[]
+  onOpenProcess?(id: string): void
   issues: Issue[]
   onDelete(sel: NonNullable<Selection>): void
   onDuplicate(id: string): void
@@ -157,7 +164,16 @@ function StepEditor(props: Common & Focus & {
   const linked = new Set(outgoing.map((e) => e.target))
   const targets = file.nodes.filter((n) => n.id !== step.id && !linked.has(n.id))
   const types = STEP_TYPES.includes(step.type as never) ? [...STEP_TYPES] : [...STEP_TYPES, step.type]
-  const showRaci = step.type !== 'start' && step.type !== 'end'
+  const isDoc = step.type === 'document'
+  const showRaci = step.type !== 'start' && step.type !== 'end' && !isDoc
+  const rec = step.record ?? {}
+  const setRec = (patch: Partial<NonNullable<Step['record']>>) => change((s) => {
+    const next = { ...s.record, ...patch }
+    for (const k of Object.keys(next) as (keyof typeof next)[]) if (next[k] === undefined || (Array.isArray(next[k]) && !(next[k] as unknown[]).length) || next[k] === '') delete next[k]
+    return { ...s, record: Object.keys(next).length ? next : undefined }
+  }, 'record')
+  const others = (props.processes ?? []).filter((p) => p.id !== file.id)
+  const opensMissing = !!step.opens && !others.some((p) => p.id === step.opens)
 
   return (
     <div className="editor" aria-label="Step details">
@@ -234,6 +250,21 @@ function StepEditor(props: Common & Focus & {
         </fieldset>
       )}
 
+      {isDoc && (
+        <fieldset>
+          <legend>Record</legend>
+          <RoleChips label="Responsible" roles={file.roles} value={rec.responsible ?? []} onChange={(v) => setRec({ responsible: v })} />
+          <RoleChips label="Readers" roles={file.roles} value={rec.readers ?? []} onChange={(v) => setRec({ readers: v })} />
+          <RoleChips label="Editors" roles={file.roles} value={rec.editors ?? []} onChange={(v) => setRec({ editors: v })} />
+          <label className="field">
+            <span>Link to the document</span>
+            <input id="f-link" type="url" placeholder="https://…" value={rec.link ?? ''} onChange={(e) => setRec({ link: e.target.value })} />
+          </label>
+          {rec.link && <p className="hint"><LinkText url={rec.link} /></p>}
+          <button className="link" onClick={props.onSetup}>Add or change roles</button>
+        </fieldset>
+      )}
+
       <label className="field">
         <span>Description</span>
         <textarea id="f-description" rows={3} value={step.description ?? ''} onChange={(e) => text('description', e.target.value)} />
@@ -248,6 +279,17 @@ function StepEditor(props: Common & Focus & {
         <span>Notes</span>
         <textarea id="f-notes" rows={2} value={step.notes ?? ''} onChange={(e) => text('notes', e.target.value)} />
       </label>
+      {!isDoc && step.type !== 'start' && step.type !== 'end' && (
+        <label className="field">
+          <span>Opens another process</span>
+          <select id="f-opens" value={step.opens ?? ''} onChange={(e) => change((s) => ({ ...s, opens: e.target.value || undefined }), 'opens')}>
+            <option value="">None</option>
+            {opensMissing && <option value={step.opens}>{step.opens} (not in this workspace)</option>}
+            {others.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+          {step.opens && props.onOpenProcess && !opensMissing && <button className="link" onClick={() => props.onOpenProcess!(step.opens!)}>Go to that process</button>}
+        </label>
+      )}
 
       <fieldset>
         <legend>Links</legend>

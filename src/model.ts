@@ -400,6 +400,7 @@ export function deleteRole(file: ProcessFile, id: string): ProcessFile {
     roles: file.roles.filter((r) => r.id !== id),
     lanes: file.lanes?.map((l) => (l.roles ? { ...l, roles: l.roles.filter((r) => r !== id) } : l)),
     nodes: file.nodes.map((n) => {
+      if (n.record) n = { ...n, record: Object.fromEntries(Object.entries(n.record).map(([k, v]) => [k, Array.isArray(v) ? v.filter((r) => r !== id) : v])) }
       if (!n.raci) return n
       let s = n
       for (const l of LETTERS) if (n.raci[l]?.includes(id)) s = setLetters(s, id, lettersFor(s, id).filter((x) => x !== l))
@@ -540,7 +541,7 @@ const KEYS = {
   file: ['$schema', 'schemaVersion', 'id', 'name', 'description', 'roles', 'lanes', 'nodes', 'edges', 'comments', 'metadata'],
   role: ['id', 'name', 'department', 'metadata'],
   lane: ['id', 'name', 'roles', 'metadata'],
-  node: ['id', 'type', 'label', 'lane', 'position', 'description', 'sla', 'notes', 'raci', 'comments', 'metadata'],
+  node: ['id', 'type', 'label', 'lane', 'position', 'description', 'sla', 'notes', 'opens', 'record', 'raci', 'comments', 'metadata'],
   edge: ['id', 'source', 'target', 'label', 'condition', 'comments', 'metadata'],
 }
 
@@ -609,12 +610,20 @@ export function shapeProblems(data: unknown): string[] {
     if (!isObj(n)) return void out.push(`Step ${i + 1} is not an object`)
     id(n.id, `Step ${i + 1}`)
     const name = `Step "${String(n.id)}"`
-    if (typeof n.type !== 'string' || !(['start', 'task', 'decision', 'end'].includes(n.type) || /^x-[A-Za-z0-9_-]+$/.test(n.type))) out.push(`${name} has an unknown type ${JSON.stringify(n.type)}`)
+    if (typeof n.type !== 'string' || !(['start', 'task', 'decision', 'document', 'end'].includes(n.type) || /^x-[A-Za-z0-9_-]+$/.test(n.type))) out.push(`${name} has an unknown type ${JSON.stringify(n.type)}`)
     if (typeof n.label !== 'string') out.push(`${name} needs a label`)
     if (n.lane !== undefined && typeof n.lane !== 'string') out.push(`${name} lane must be a lane id`)
     if (n.position !== undefined && !(isObj(n.position) && typeof n.position.x === 'number' && typeof n.position.y === 'number')) out.push(`${name} position must be {x, y} numbers`)
     for (const k of ['description', 'sla', 'notes']) if (n[k] !== undefined && typeof n[k] !== 'string') out.push(`${name} ${k} must be text`)
     commentProblems(n.comments, name)
+    if (n.opens !== undefined && (typeof n.opens !== 'string' || !ID_PATTERN.test(n.opens))) out.push(`${name} opens must be the id of another process`)
+    if (n.record !== undefined) {
+      if (!isObj(n.record)) out.push(`${name} record must be an object`)
+      else {
+        for (const k of ['responsible', 'readers', 'editors']) if (n.record[k] !== undefined && !(Array.isArray(n.record[k]) && (n.record[k] as unknown[]).every((x) => typeof x === 'string'))) out.push(`${name} record.${k} must be a list of role ids`)
+        if (n.record.link !== undefined && typeof n.record.link !== 'string') out.push(`${name} record.link must be text`)
+      }
+    }
     if (n.raci !== undefined) {
       if (!isObj(n.raci)) out.push(`${name} raci must be an object`)
       else for (const l of LETTERS) if (n.raci[l] !== undefined && !(Array.isArray(n.raci[l]) && (n.raci[l] as unknown[]).every((x) => typeof x === 'string'))) out.push(`${name} raci.${l} must be a list of role ids`)
@@ -653,6 +662,7 @@ export function integrity(file: ProcessFile): string[] {
   for (const n of file.nodes) {
     if (n.lane && !lanes.has(n.lane)) out.push(`Step "${n.id}" is in missing lane "${n.lane}"`)
     for (const l of LETTERS) for (const r of n.raci?.[l] ?? []) if (!roles.has(r)) out.push(`Step "${n.id}" ${l} uses missing role "${r}"`)
+    for (const k of ['responsible', 'readers', 'editors'] as const) for (const r of n.record?.[k] ?? []) if (!roles.has(r)) out.push(`Step "${n.id}" ${k} uses missing role "${r}"`)
   }
   for (const l of file.lanes ?? []) for (const r of l.roles ?? []) if (!roles.has(r)) out.push(`Lane "${l.id}" lists missing role "${r}"`)
   return out

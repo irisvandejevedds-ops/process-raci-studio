@@ -4,7 +4,7 @@ export const LETTERS = ['A', 'R', 'C', 'I'] as const
 export type Letter = (typeof LETTERS)[number]
 export type Raci = Partial<Record<Letter, string[]>>
 
-export const STEP_TYPES = ['task', 'decision', 'start', 'end'] as const
+export const STEP_TYPES = ['task', 'decision', 'document', 'start', 'end'] as const
 
 export interface Role { id: string; name: string; department?: string; metadata?: Record<string, unknown> }
 export interface Lane { id: string; name: string; roles?: string[]; metadata?: Record<string, unknown> }
@@ -21,6 +21,14 @@ export interface Comment {
   resolved?: boolean
 }
 
+/** What is kept about a document block: who looks after it, who may read and edit it, and where it lives. Roles are role ids. The description is the step's own description. */
+export interface DocRecord {
+  responsible?: string[]
+  readers?: string[]
+  editors?: string[]
+  link?: string
+}
+
 export interface Step {
   id: string
   type: string
@@ -30,6 +38,10 @@ export interface Step {
   description?: string
   sla?: string
   notes?: string
+  /** the id of another process that this step stands for */
+  opens?: string
+  /** only on document blocks */
+  record?: DocRecord
   raci?: Raci
   comments?: Comment[]
   metadata?: Record<string, unknown>

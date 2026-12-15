@@ -39,6 +39,10 @@ export interface CanvasProps {
   wide: boolean
   /** a review copy: steps can be looked at but not moved or linked */
   readOnly?: boolean
+  /** the processes a step can open, by id, with their names */
+  processNames?: Map<string, string>
+  /** a click on the marker of a step that opens another process */
+  onOpenProcess?(processId: string): void
   onSelect(sel: Selection): void
   /** Shift or Ctrl click: add the step to the selection, or take it out */
   onToggle(id: string): void
@@ -55,7 +59,7 @@ export interface CanvasProps {
   onEditRequest(sel: NonNullable<Selection>): void
 }
 
-const Actions = createContext<{ add(id: string): void }>({ add: () => {} })
+const Actions = createContext<{ add(id: string): void; open?(processId: string): void }>({ add: () => {} })
 
 const SIDES = [['l', Position.Left], ['r', Position.Right], ['t', Position.Top], ['b', Position.Bottom]] as const
 
@@ -72,6 +76,10 @@ interface StepData extends Record<string, unknown> {
   detail?: string
   /** comments still open on this step */
   comments?: number
+  /** the process this step opens, and its name when it can be found */
+  opens?: string
+  opensName?: string
+  openable?: boolean
   tip: string
 }
 
@@ -90,6 +98,9 @@ const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
       {data.detail && <span className="step-detail">{data.detail}</span>}
       {data.letters && <span className="step-letters" aria-hidden="true">{[...data.letters].map((l, i) => <i key={i} className={`badge ${l}`}>{l}</i>)}</span>}
       {data.issue && <span className="flag" aria-hidden="true">!</span>}
+      {data.opens && (
+        <button className="step-opens nodrag nopan" disabled={!data.openable} aria-label={data.opensName ? `Open ${data.opensName}` : 'Opens another process'} title={data.opensName ? `Opens “${data.opensName}”` : `Opens ${data.opens}, which is not here`} onClick={(e) => (e.stopPropagation(), actions.open?.(data.opens!))}><Icon name="external" size={12} /></button>
+      )}
       {!!data.comments && <span className="step-comments" title={`${data.comments} open ${data.comments === 1 ? 'comment' : 'comments'}`}><Icon name="comment" size={12} />{data.comments}</span>}
       {data.active && data.kind !== 'end' && (
         <button className="step-add nodrag nopan" aria-label="Add a step after this one" title="Add a step after this one" onClick={(e) => (e.stopPropagation(), actions.add(data.id))}>+</button>
@@ -149,8 +160,11 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
       dim: !!focusRole && !mine.length,
       issue: issues.get(s.id)?.join('. '),
       comments: openCount(s.comments),
+      opens: s.opens,
+      opensName: s.opens ? props.processNames?.get(s.opens) : undefined,
+      openable: !!(s.opens && props.onOpenProcess && props.processNames?.has(s.opens)),
       letters: mine.length ? mine.join('') : undefined,
-      detail: settings.nodeDetail === 'none' || !needsRaci(s) && !s.raci ? undefined : settings.nodeDetail === 'responsible' ? (s.raci?.R?.length ? `R ${s.raci.R.map((r) => roleNames.get(r) ?? r).join(', ')}` : undefined) : detail,
+      detail: s.type === 'document' ? (s.record?.responsible?.length ? `Owner ${s.record.responsible.map((r) => roleNames.get(r) ?? r).join(', ')}` : undefined) : settings.nodeDetail === 'none' || !needsRaci(s) && !s.raci ? undefined : settings.nodeDetail === 'responsible' ? (s.raci?.R?.length ? `R ${s.raci.R.map((r) => roleNames.get(r) ?? r).join(', ')}` : undefined) : detail,
       tip,
     }
     return {
@@ -196,7 +210,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
   const graph = useMemo(
     () => flowGraph(props, dropLane),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [file, props.selection, props.group, props.issues, props.roleNames, props.focusRole, settings.edgeStyle, settings.nodeDetail, dropLane],
+    [file, props.selection, props.group, props.issues, props.roleNames, props.focusRole, props.processNames, !!props.onOpenProcess, settings.edgeStyle, settings.nodeDetail, dropLane],
   )
   const [nodes, setNodes, onNodesChange] = useNodesState(graph.nodes)
   useEffect(() => {
@@ -284,7 +298,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
     props.onCreate(state.fromNode.id, { x: at.x - NODE_W / 2, y: at.y - NODE_H / 2 })
   }
 
-  const actions = useMemo(() => ({ add: props.onAddAfter }), [props.onAddAfter])
+  const actions = useMemo(() => ({ add: props.onAddAfter, open: props.onOpenProcess }), [props.onAddAfter, props.onOpenProcess])
 
   return (
     <Actions.Provider value={actions}>

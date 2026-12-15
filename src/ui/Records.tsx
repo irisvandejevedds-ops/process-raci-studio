@@ -1,0 +1,67 @@
+// Record management: the register of every document block, and the pieces the step editor uses for one.
+import { recordsCsv, safeLink, type RecordRow } from '../records'
+import { Icon } from './icons'
+
+/** Pick any number of roles: each is a button that is pressed when chosen. */
+export function RoleChips({ label, roles, value, onChange }: { label: string; roles: { id: string; name: string }[]; value: string[]; onChange(next: string[]): void }) {
+  return (
+    <div className="field">
+      <span>{label}</span>
+      {roles.length === 0 ? <p className="hint">There are no roles yet.</p> : (
+        <div className="chips" role="group" aria-label={label}>
+          {roles.map((r) => {
+            const on = value.includes(r.id)
+            return <button key={r.id} type="button" className="chip" aria-pressed={on} onClick={() => onChange(on ? value.filter((x) => x !== r.id) : [...value, r.id])}>{r.name}</button>
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function LinkText({ url }: { url: string }) {
+  const href = safeLink(url)
+  if (!url) return <span className="muted">none</span>
+  return href ? <a href={href} target="_blank" rel="noopener noreferrer">{url.replace(/^https?:\/\//, '')}</a> : <span>{url}</span>
+}
+
+export function RecordsTable({ rows, onOpen }: { rows: RecordRow[]; onOpen?(row: RecordRow): void }) {
+  return (
+    <table className="records">
+      <thead><tr><th>Document</th><th>Process</th><th>Responsible</th><th>Readers</th><th>Editors</th><th>Description</th><th>Link</th></tr></thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={`${r.process}:${r.step}`}>
+            <td className="doc-name">{onOpen ? <button className="link" onClick={() => onOpen(r)}>{r.name}</button> : r.name}</td>
+            <td>{r.processName}</td>
+            <td>{r.responsible.join(', ') || <span className="muted">no one</span>}</td>
+            <td>{r.readers.join(', ')}</td>
+            <td>{r.editors.join(', ')}</td>
+            <td>{r.description}</td>
+            <td><LinkText url={r.link} /></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+export function RecordsPanel({ rows, loading, onOpen }: { rows: RecordRow[]; loading: boolean; onOpen(row: RecordRow): void }) {
+  const save = () => {
+    const url = URL.createObjectURL(new Blob([recordsCsv(rows)], { type: 'text/csv' }))
+    const a = Object.assign(document.createElement('a'), { href: url, download: 'document-register.csv' })
+    document.body.append(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  return (
+    <div className="editor" aria-label="Document register">
+      <p className="hint">Every document block in every process. Add one with the Document type, then say who looks after it and where it lives.</p>
+      {rows.length === 0 ? <p>{loading ? 'Reading the processes…' : 'No document blocks yet.'}</p> : <RecordsTable rows={rows} onOpen={onOpen} />}
+      <div className="row-actions">
+        <button className="btn small" disabled={!rows.length} onClick={save}><Icon name="download" size={14} /> Export as CSV</button>
+      </div>
+    </div>
+  )
+}

@@ -77,6 +77,8 @@ export function validate(file: ProcessFile, cfg?: RuleConfig): Issue[] {
   const queue = [...reached]
   while (queue.length) for (const t of out_.get(queue.pop()!) ?? []) if (!reached.has(t)) (reached.add(t), queue.push(t))
   for (const s of file.nodes) {
+    // a document block is a record kept beside the flow, so it need not be linked in or lead anywhere
+    if (s.type === 'document') continue
     const none = !out_.get(s.id)?.length && !in_.get(s.id)?.length
     if (none && file.nodes.length > 1) add('map.unconnected', `${name(s)} has no links`, { step: s.id })
     else if (starts.length && !reached.has(s.id)) add('map.unreachable', `${name(s)} cannot be reached from a start step`, { step: s.id })
