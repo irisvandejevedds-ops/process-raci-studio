@@ -43,6 +43,7 @@ export function Problems(props: { issues: Issue[]; file: ProcessFile; onPick(iss
       )}
       {section('RACI', group('raci.'))}
       {section('Diagram', group('map.'))}
+      {section('Documents and links', [...group('rec.'), ...group('ref.')])}
       <p className="hint"><button className="link" onClick={props.onChecks}>Choose which checks run</button></p>
     </div>
   )

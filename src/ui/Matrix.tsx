@@ -1,8 +1,9 @@
 // The RACI matrix: one row per step, one column per role.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { LETTERS, flowOrder, hasRaci, lettersFor, nextLetters, setLetters, tally, toggleLetter, updateStep, type Letter, type ProcessFile } from '../model'
 import type { Issue } from '../validate'
 import { byStep } from '../validate'
+import { takesPart } from '../views'
 import { Icon } from './icons'
 
 export const LETTER_NAMES: Record<Letter, string> = { R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' }
@@ -13,13 +14,21 @@ export function Matrix(props: {
   selected?: string
   issues: Issue[]
   order: 'flow' | 'file'
-  focusRole?: string
+  /** The roles in view (a role, or the roles a person fills). Empty means they take part in nothing here. */
+  focusRoles?: string[]
+  /** Who is in view, for the note */
+  focusLabel?: string
+  /** A role clicked in the header: look through it, or stop */
   onFocusRole(id: string | undefined): void
+  /** The control that changes who is in view */
+  viewAs?: ReactNode
   onPick(id: string): void
   onEdit(fn: (f: ProcessFile) => ProcessFile, key?: string): void
   onSetup(): void
 }) {
-  const { file, selected, focusRole } = props
+  const { file, selected, focusRoles } = props
+  const focused = (id: string) => !!focusRoles?.includes(id)
+  const [everyStep, setEveryStep] = useState(false)
   const problems = useMemo(() => byStep(props.issues), [props.issues])
   const totals = useMemo(() => tally(file), [file])
   const [q, setQ] = useState('')
@@ -30,13 +39,14 @@ export function Matrix(props: {
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()
     return all.filter((s) => {
+      if (focusRoles && !everyStep && !takesPart(s, focusRoles)) return false
       if (only && !problems.has(s.id)) return false
       if (!needle) return true
       const lane = file.lanes?.find((l) => l.id === s.lane)?.name ?? ''
       if (s.label.toLowerCase().includes(needle) || lane.toLowerCase().includes(needle)) return true
       return file.roles.some((r) => r.name.toLowerCase().includes(needle) && lettersFor(s, r.id).length)
     })
-  }, [all, q, only, problems, file])
+  }, [all, q, only, problems, file, focusRoles, everyStep])
 
   useEffect(() => {
     if (selected) table.current?.querySelector(`[data-row="${CSS.escape(selected)}"]`)?.scrollIntoView({ block: 'nearest' })
@@ -91,11 +101,15 @@ export function Matrix(props: {
         <label className="check">
           <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} /> Problems only
         </label>
+        {props.viewAs}
         <button className="btn small" onClick={props.onSetup}><Icon name="users" size={14} /> Roles</button>
       </div>
-      {focusRole && (
+      {focusRoles && (
         <p className="focus-note">
-          Showing where <b>{file.roles.find((r) => r.id === focusRole)?.name}</b> takes part on the diagram.{' '}
+          {focusRoles.length
+            ? <>Showing <b>{props.focusLabel}</b> {everyStep ? 'among every step' : `on the ${rows.length} ${rows.length === 1 ? 'step' : 'steps'} they take part in`}.</>
+            : <><b>{props.focusLabel}</b> takes no part in this process.</>}{' '}
+          <label className="check"><input type="checkbox" checked={everyStep} onChange={(e) => setEveryStep(e.target.checked)} /> Every step</label>{' '}
           <button className="link" onClick={() => props.onFocusRole(undefined)}>Show everyone</button>
         </p>
       )}
@@ -105,8 +119,8 @@ export function Matrix(props: {
             <tr>
               <th scope="col" className="stub">Step</th>
               {file.roles.map((r) => (
-                <th scope="col" key={r.id} className={focusRole === r.id ? 'focus' : ''}>
-                  <button className="role-head" aria-pressed={focusRole === r.id} title={`Highlight ${r.name} on the diagram`} onClick={() => props.onFocusRole(focusRole === r.id ? undefined : r.id)}>
+                <th scope="col" key={r.id} className={focused(r.id) ? 'focus' : ''}>
+                  <button className="role-head" aria-pressed={focused(r.id)} title={`Look at the process as ${r.name}`} onClick={() => props.onFocusRole(focusRoles?.length === 1 && focused(r.id) ? undefined : r.id)}>
                     <span>{r.name}</span>
                     {r.department && <small>{r.department}</small>}
                   </button>
@@ -130,7 +144,7 @@ export function Matrix(props: {
                   {file.roles.map((r, ci) => {
                     const letters = LETTER_ORDER.filter((l) => lettersFor(s, r.id).includes(l))
                     return (
-                      <td key={r.id} className={focusRole === r.id ? 'focus' : ''}>
+                      <td key={r.id} className={focused(r.id) ? 'focus' : ''}>
                         <button
                           className="cell"
                           data-cell
@@ -158,7 +172,7 @@ export function Matrix(props: {
                 const t = totals.get(r.id)!
                 const parts = LETTER_ORDER.filter((l) => t[l])
                 return (
-                  <td key={r.id} className={focusRole === r.id ? 'focus' : ''} title={parts.map((l) => `${LETTER_NAMES[l]} on ${t[l]}`).join(', ') || 'Not used'}>
+                  <td key={r.id} className={focused(r.id) ? 'focus' : ''} title={parts.map((l) => `${LETTER_NAMES[l]} on ${t[l]}`).join(', ') || 'Not used'}>
                     {parts.length ? parts.map((l) => <span key={l} className="tot"><b className={l}>{l}</b>{t[l]}</span>) : <span className="none">·</span>}
                   </td>
                 )

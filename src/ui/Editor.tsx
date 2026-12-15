@@ -6,6 +6,7 @@ import type { Selection } from './Canvas'
 import { Icon } from './icons'
 import { LETTER_NAMES, LETTER_ORDER } from './Matrix'
 import { plural } from './kit'
+import { AccessEditor, FilesEditor, HandoffsEditor, SubprocessEditor, type CatalogApi } from './StepLinks'
 
 interface Common {
   file: ProcessFile
@@ -13,7 +14,7 @@ interface Common {
   onSelect(sel: Selection): void
 }
 
-const TYPE_LABEL: Record<string, string> = { task: 'Task', decision: 'Decision', start: 'Start', end: 'End' }
+const TYPE_LABEL: Record<string, string> = { task: 'Task', decision: 'Decision', start: 'Start', end: 'End', document: 'Document', process: 'Process' }
 const stepName = (file: ProcessFile, id: string) => file.nodes.find((n) => n.id === id)?.label || id
 
 interface Focus {
@@ -31,6 +32,7 @@ export function Editor(props: Common & Focus & {
   onDuplicate(id: string): void
   onAddAfter(id: string): void
   onSetup(): void
+  cat: CatalogApi
 }) {
   const { file, selection } = props
   if (selection?.kind === 'step') {
@@ -136,6 +138,7 @@ function StepEditor(props: Common & Focus & {
   onDuplicate(id: string): void
   onAddAfter(id: string): void
   onSetup(): void
+  cat: CatalogApi
 }) {
   const { file, step } = props
   const name = useRef<HTMLInputElement>(null)
@@ -233,6 +236,9 @@ function StepEditor(props: Common & Focus & {
         </fieldset>
       )}
 
+      {step.type === 'document' && <AccessEditor file={file} step={step} change={change} />}
+      {step.type === 'process' && <SubprocessEditor file={file} step={step} api={props.cat} change={change} />}
+
       <label className="field">
         <span>Description</span>
         <textarea id="f-description" rows={3} value={step.description ?? ''} onChange={(e) => text('description', e.target.value)} />
@@ -247,6 +253,9 @@ function StepEditor(props: Common & Focus & {
         <span>Notes</span>
         <textarea id="f-notes" rows={2} value={step.notes ?? ''} onChange={(e) => text('notes', e.target.value)} />
       </label>
+
+      <FilesEditor step={step} change={change} />
+      <HandoffsEditor file={file} step={step} api={props.cat} change={change} />
 
       <fieldset>
         <legend>Links</legend>

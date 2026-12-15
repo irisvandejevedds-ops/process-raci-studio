@@ -3,7 +3,7 @@
   "$id": "urn:process-raci-studio:process:1",
   "title": "Process-RACI Studio process file",
   "description": "One process: its roles, lanes, diagram and RACI assignments.",
-  "$comment": "The application must also check what this schema does not: (1) IDs are unique within roles, lanes, nodes and edges. (2) Every role, lane, source and target reference exists. (3) Warn when a task has other than one A, or no R. (4) Warn when a task's R role is outside its lane, for lanes that list roles. Rules 3 and 4 are warnings so that drafts can be saved.",
+  "$comment": "The application must also check what this schema does not: (1) IDs are unique within roles, lanes, nodes and edges. (2) Every role, lane, source and target reference exists. (3) Warn when a task has other than one A, or no R. (4) Warn when a task's R role is outside its lane, for lanes that list roles. Rules 3 and 4 are warnings so that drafts can be saved. (5) Warn about a document without a Responsible, a process step without a process, and hand-offs that point at a missing process or step; these need the other processes of the workspace.",
   "type": "object",
   "required": [
     "schemaVersion",
@@ -134,14 +134,16 @@
           "$ref": "#/$defs/id"
         },
         "type": {
-          "description": "Built-in type, or a custom one starting with x-.",
+          "description": "Built-in type, or a custom one starting with x-. A document is a record the process makes or uses; a process stands for another process.",
           "anyOf": [
             {
               "enum": [
                 "start",
                 "task",
                 "decision",
-                "end"
+                "end",
+                "document",
+                "process"
               ]
             },
             {
@@ -200,6 +202,24 @@
             }
           }
         },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/attachment"
+          }
+        },
+        "access": {
+          "$ref": "#/$defs/access"
+        },
+        "subprocess": {
+          "$ref": "#/$defs/processRef"
+        },
+        "handoffs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/handoff"
+          }
+        },
         "metadata": {
           "$ref": "#/$defs/metadata"
         }
@@ -231,6 +251,92 @@
         },
         "metadata": {
           "$ref": "#/$defs/metadata"
+        }
+      }
+    },
+    "attachment": {
+      "description": "A hyperlink or a storage path to something that belongs to a step.",
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "url"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A web address, or a path such as \\\\server\\share\\file.docx or /Volumes/Team/plan.pdf."
+        },
+        "platform": {
+          "type": "string",
+          "description": "Where it is kept, such as sharepoint, onedrive, googledrive, networkshare. Worked out from the address when absent."
+        }
+      }
+    },
+    "access": {
+      "description": "Who may change a document and who may only read it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "editors": {
+          "$ref": "#/$defs/roleRefs"
+        },
+        "readers": {
+          "$ref": "#/$defs/roleRefs"
+        }
+      }
+    },
+    "processRef": {
+      "description": "Another process of the workspace, by its id. The path is only a hint for finding its file.",
+      "type": "object",
+      "required": [
+        "process"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "process": {
+          "$ref": "#/$defs/id"
+        },
+        "step": {
+          "$ref": "#/$defs/id"
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "handoff": {
+      "description": "A hand-off to another process: an end step to the start of another one, or any step to a document in another one.",
+      "type": "object",
+      "required": [
+        "id",
+        "process",
+        "step"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "process": {
+          "$ref": "#/$defs/id"
+        },
+        "step": {
+          "$ref": "#/$defs/id"
+        },
+        "path": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
         }
       }
     }

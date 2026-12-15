@@ -1,6 +1,7 @@
 // The state of the open process and of where it is kept: opening, saving, autosave,
 // edit conflicts and the three kinds of workspace (this browser, a folder, a GitHub repository).
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { buildCatalog, hasProcessLinks, lookupFor, type CatalogEntry } from './catalog'
 import { importText } from './codecs'
 import { useHistory } from './history'
 import { blankProcess, parseProcess, serialize, slug } from './model'
@@ -10,7 +11,7 @@ import { BrowserAdapter } from './storage/browser'
 import { GitHubAdapter, saveConnection, type GitHubConfig } from './storage/github'
 import { LocalDirectoryAdapter, rememberFolder, type RecentFolder } from './storage/local'
 import {
-  ConflictError, basename, byPath, describeError, dirname, isProcessPath, isWorkspaceFile, normalizePath,
+  ConflictError, basename, byPath, describeError, dirname, isHistoryFile, isProcessPath, isWorkspaceFile, normalizePath,
   type FileEntry, type StorageAdapter, type WriteOptions,
 } from './storage/types'
 import type { ProcessFile, WorkspaceFile } from './types'
@@ -57,8 +58,8 @@ export function freePath(entries: FileEntry[], folder: string, base: string): st
   return make(n)
 }
 
-/** The file list without the workspace file, which is not a process and has its own place. */
-const withoutWorkspace = (list: FileEntry[]) => list.filter((e) => !isWorkspaceFile(e.path))
+/** The file list without the workspace file and the version history files, which are not processes and have their own places. */
+const withoutWorkspace = (list: FileEntry[]) => list.filter((e) => !isWorkspaceFile(e.path) && !isHistoryFile(e.path))
 
 interface WorkspaceMeta {
   /** What was last read from or written to the store. null while there is no workspace file yet. */
@@ -94,6 +95,8 @@ export function useStudio() {
   const [wsMeta, setWsMeta] = useState<WorkspaceMeta>(NO_WS)
   const [wsSaving, setWsSaving] = useState(false)
   const [wsSaveError, setWsSaveError] = useState<string>()
+  const [catalogRead, setCatalogRead] = useState<CatalogEntry[]>([])
+  const [catalogState, setCatalogState] = useState<'idle' | 'loading' | 'ready'>('idle')
 
   const file = history.value
   const dirty = meta.open && (meta.saved === null || meta.saved !== file)
@@ -107,6 +110,8 @@ export function useStudio() {
   const browser = useRef<StorageAdapter | null>(null)
   const lastError = useRef('')
   const wsQueue = useRef<Promise<unknown>>(Promise.resolve())
+  const catalogCache = useRef(new Map<string, CatalogEntry>())
+  const catalogRun = useRef<Promise<void> | null>(null)
 
   // ---- loading a process into the editor ----
 
@@ -220,6 +225,7 @@ export function useStudio() {
         }
         result = await write({ overwrite: true })
       }
+      catalogCache.current.set(path, { path, revision: result.revision, file: snapshot })
       upsert(path, result.revision)
       if (docToken.current === token) {
         setMeta((cur) => (cur.open ? { ...cur, path, revision: result.revision, saved: snapshot } : cur))
@@ -342,6 +348,10 @@ export function useStudio() {
     setWorkspace(EMPTY_WS)
     setWsMeta(NO_WS)
     setWsSaveError(undefined)
+    catalogCache.current.clear()
+    catalogRun.current = null
+    setCatalogRead([])
+    setCatalogState('idle')
     setLoading(true)
     setWsError(undefined)
     try {
@@ -475,6 +485,60 @@ export function useStudio() {
     const timer = setTimeout(() => void saveWorkspace({ silent: true }), 900)
     return () => clearTimeout(timer)
   }, [workspace, wsDirty, wsMeta.problem, adapter, settings.autosave, saveWorkspace])
+
+  // ---- the catalog: every process of the workspace, for links between processes, groups and the all-processes views ----
+
+  /** Reads the processes that are new or changed since the last call. Cheap to call again; one read runs at a time. */
+  const ensureCatalog = useCallback((force = false): Promise<void> => {
+    if (catalogRun.current) return catalogRun.current
+    const ad = latest.current.adapter
+    if (!ad) return Promise.resolve()
+    const token = wsToken.current
+    const cache = catalogCache.current
+    let changed = false
+    const publish = () => {
+      if (token !== wsToken.current) return
+      setCatalogState('ready')
+      if (changed) setCatalogRead([...cache.values()])
+    }
+    const run: Promise<void> = (async () => {
+      setCatalogState((s) => (s === 'ready' ? s : 'loading'))
+      for (let pass = 0; pass < 4; pass++) {
+        const wanted = latest.current.entries.filter((e) => isProcessPath(e.path))
+        for (const p of [...cache.keys()]) if (!wanted.some((e) => e.path === p)) (cache.delete(p), (changed = true))
+        const todo = wanted.filter((e) => (force && pass === 0) || e.revision === undefined || cache.get(e.path)?.revision !== e.revision)
+        if (!todo.length) break
+        changed = true
+        let next = 0
+        const worker = async () => {
+          while (next < todo.length && token === wsToken.current) {
+            const e = todo[next++]
+            try {
+              const read = await ad.read(e.path)
+              cache.set(e.path, { path: e.path, revision: e.revision ?? read.revision, file: parseProcess(read.content) })
+            } catch (err) {
+              cache.set(e.path, { path: e.path, revision: e.revision, problem: describeError(err) })
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(6, todo.length) }, worker))
+        if (token !== wsToken.current) return
+      }
+      publish()
+    })().finally(() => {
+      if (catalogRun.current === run) catalogRun.current = null
+    })
+    catalogRun.current = run
+    return run
+  }, [])
+
+  const catalog = useMemo(() => buildCatalog(catalogRead, meta.open ? { path: meta.path, file } : undefined), [catalogRead, meta.open, meta.path, file])
+
+  // processes that point at other processes need the catalog to be checked, and new or changed files keep it current
+  const needsCatalog = meta.open && hasProcessLinks(file)
+  useEffect(() => {
+    if (catalogState !== 'idle' || needsCatalog) void ensureCatalog()
+  }, [entries, catalogState, needsCatalog, ensureCatalog])
 
   // ---- files ----
 
@@ -685,6 +749,11 @@ export function useStudio() {
     renamePath,
     duplicatePath,
     writeText,
+    catalog,
+    catalogReady: catalogState === 'ready',
+    catalogLoading: catalogState === 'loading',
+    ensureCatalog,
+    lookup: catalogState === 'ready' ? lookupFor(catalog) : undefined,
     openBrowserStore,
     openFolder,
     connectGitHub,

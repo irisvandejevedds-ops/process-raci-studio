@@ -1,7 +1,7 @@
 // Edits on the workspace file (shared roles and the people who fill them). Pure, like model.ts:
 // every function returns a new file and nothing is changed in place.
 import { ID_PATTERN, slug, uniqueId } from './model'
-import type { Person, ProcessFile, Role, WorkspaceFile } from './types'
+import type { Person, ProcessFile, ProcessGroup, Role, WorkspaceFile } from './types'
 
 /** The one workspace file at the root of a folder, repository or browser store. */
 export const WORKSPACE_FILE = 'workspace.raci-workspace.json'
@@ -107,6 +107,108 @@ export function validIcon(icon: string): boolean {
   return [...icon].length <= 8
 }
 
+// ---- process groups ----
+
+export const groupsOf = (ws: WorkspaceFile): ProcessGroup[] => ws.groups ?? []
+const withGroups = (ws: WorkspaceFile, groups: ProcessGroup[]): WorkspaceFile => {
+  if (groups.length) return { ...ws, groups }
+  const { groups: _none, ...rest } = ws
+  return rest
+}
+
+export function addGroup(ws: WorkspaceFile, name: string, parent?: string): { ws: WorkspaceFile; id: string } {
+  const groups = groupsOf(ws)
+  const id = uniqueId(groups.map((g) => g.id), slug(name, 'group'))
+  const group: ProcessGroup = { id, name: name.trim() || 'New group', ...(parent && groups.some((g) => g.id === parent) ? { parent } : {}), processes: [] }
+  return { ws: withGroups(ws, [...groups, group]), id }
+}
+
+export function updateGroup(ws: WorkspaceFile, id: string, patch: Partial<Pick<ProcessGroup, 'name' | 'description'>>): WorkspaceFile {
+  return withGroups(ws, groupsOf(ws).map((g) => {
+    if (g.id !== id) return g
+    const next = { ...g, ...patch }
+    if (!next.name.trim()) next.name = g.name
+    if (!next.description?.trim()) delete next.description
+    return next
+  }))
+}
+
+/** Every group below this one, however deep. */
+export function descendants(ws: WorkspaceFile, id: string): string[] {
+  const groups = groupsOf(ws)
+  const out: string[] = []
+  const walk = (parent: string) => {
+    for (const g of groups) if (g.parent === parent && !out.includes(g.id)) (out.push(g.id), walk(g.id))
+  }
+  walk(id)
+  return out
+}
+
+/** Puts a group inside another, or at the top when parent is undefined. A group cannot go inside itself or below its own groups. */
+export function moveGroup(ws: WorkspaceFile, id: string, parent: string | undefined): WorkspaceFile {
+  const groups = groupsOf(ws)
+  if (!groups.some((g) => g.id === id)) return ws
+  if (parent !== undefined && (parent === id || descendants(ws, id).includes(parent) || !groups.some((g) => g.id === parent))) return ws
+  return withGroups(ws, groups.map((g) => {
+    if (g.id !== id) return g
+    const { parent: _old, ...rest } = g
+    return parent ? { ...rest, parent } : rest
+  }))
+}
+
+/** Removes a group. Its own groups move up one level and its processes become ungrouped. */
+export function deleteGroup(ws: WorkspaceFile, id: string): WorkspaceFile {
+  const groups = groupsOf(ws)
+  const gone = groups.find((g) => g.id === id)
+  if (!gone) return ws
+  return withGroups(ws, groups.filter((g) => g.id !== id).map((g) => {
+    if (g.parent !== id) return g
+    const { parent: _old, ...rest } = g
+    return gone.parent ? { ...rest, parent: gone.parent } : rest
+  }))
+}
+
+export function groupOf(ws: WorkspaceFile, processId: string): ProcessGroup | undefined {
+  return groupsOf(ws).find((g) => g.processes.includes(processId))
+}
+
+/** Moves a process into a group (or out of all groups when groupId is undefined). A process is in one group at a time. */
+export function assignProcess(ws: WorkspaceFile, processId: string, groupId: string | undefined): WorkspaceFile {
+  const groups = groupsOf(ws)
+  if (groupId !== undefined && !groups.some((g) => g.id === groupId)) return ws
+  return withGroups(ws, groups.map((g) => {
+    const without = g.processes.filter((p) => p !== processId)
+    if (g.id === groupId) return { ...g, processes: [...without, processId] }
+    return without.length === g.processes.length ? g : { ...g, processes: without }
+  }))
+}
+
+/** Where a group sits, from the top: ["Finance", "Month end"] */
+export function groupPath(ws: WorkspaceFile, id: string): string[] {
+  const groups = groupsOf(ws)
+  const out: string[] = []
+  let at = groups.find((g) => g.id === id)
+  while (at && out.length < 50) {
+    out.unshift(at.name)
+    at = at.parent ? groups.find((g) => g.id === at!.parent) : undefined
+  }
+  return out
+}
+
+export interface GroupNode { group: ProcessGroup; children: GroupNode[] }
+/** The groups as a tree, siblings in name order. A group whose parent is missing shows at the top. */
+export function groupTree(ws: WorkspaceFile): GroupNode[] {
+  const groups = groupsOf(ws)
+  const ids = new Set(groups.map((g) => g.id))
+  const seen = new Set<string>()
+  const build = (parent: string | undefined): GroupNode[] =>
+    groups
+      .filter((g) => (parent === undefined ? !g.parent || !ids.has(g.parent) : g.parent === parent) && !seen.has(g.id))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((g) => (seen.add(g.id), { group: g, children: build(g.id) }))
+  return build(undefined)
+}
+
 // ---- joining processes to the workspace ----
 
 /** The workspace role that a process role stands for: same id first, then same name. */
@@ -147,7 +249,8 @@ export function importRoles(file: ProcessFile, ws: WorkspaceFile, ids: string[])
 // ---- files ----
 
 const KEYS = {
-  file: ['$schema', 'schemaVersion', 'kind', 'id', 'name', 'roles', 'people', 'metadata'],
+  file: ['$schema', 'schemaVersion', 'kind', 'id', 'name', 'roles', 'people', 'groups', 'metadata'],
+  group: ['id', 'name', 'parent', 'processes', 'description', 'metadata'],
   role: ['id', 'name', 'department', 'metadata'],
   person: ['id', 'name', 'title', 'email', 'phone', 'icon', 'color', 'roles', 'notes', 'metadata'],
 }
@@ -163,6 +266,7 @@ export function serializeWorkspace(ws: WorkspaceFile): string {
   const out = ordered(ws, KEYS.file)
   out.roles = ws.roles.map((r) => ordered({ ...r, name: r.name || r.id }, KEYS.role))
   out.people = ws.people.map((p) => ordered({ ...p, name: p.name || p.id }, KEYS.person))
+  if (ws.groups?.length) out.groups = ws.groups.map((g) => ordered(g, KEYS.group))
   return JSON.stringify(out, null, 2) + '\n'
 }
 
@@ -192,6 +296,16 @@ export function workspaceProblems(data: unknown): string[] {
     if (typeof p.icon === 'string' && !validIcon(p.icon)) out.push(`${who} icon must be a few characters or a small picture`)
     if (!(Array.isArray(p.roles) && p.roles.every((x) => typeof x === 'string'))) out.push(`${who} roles must be a list of role ids`)
   })
+  if (data.groups !== undefined && !Array.isArray(data.groups)) out.push('"groups" must be a list')
+  list('groups').forEach((g, i) => {
+    if (!isObj(g)) return void out.push(`Group ${i + 1} is not an object`)
+    id(g.id, `Group ${i + 1}`)
+    const who = `Group "${String(g.id)}"`
+    if (typeof g.name !== 'string' || !g.name) out.push(`${who} needs a name`)
+    if (g.parent !== undefined) id(g.parent, `${who} parent`)
+    if (!(Array.isArray(g.processes) && g.processes.every((x) => typeof x === 'string'))) out.push(`${who} processes must be a list of process ids`)
+    if (g.description !== undefined && typeof g.description !== 'string') out.push(`${who} description must be text`)
+  })
   return out
 }
 
@@ -208,6 +322,13 @@ export function workspaceIntegrity(ws: WorkspaceFile): string[] {
   dupes(ws.people, 'person')
   const roles = new Set(ws.roles.map((r) => r.id))
   for (const p of ws.people) for (const r of p.roles) if (!roles.has(r)) out.push(`Person "${p.id}" fills missing role "${r}"`)
+  const groups = groupsOf(ws)
+  dupes(groups, 'group')
+  const known = new Set(groups.map((g) => g.id))
+  for (const g of groups) {
+    if (g.parent !== undefined && !known.has(g.parent)) out.push(`Group "${g.id}" sits inside missing group "${g.parent}"`)
+    if (g.parent !== undefined && (g.parent === g.id || descendants(ws, g.id).includes(g.parent))) out.push(`Group "${g.id}" sits inside itself`)
+  }
   return out
 }
 

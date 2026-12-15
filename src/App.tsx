@@ -22,12 +22,15 @@ import { Palette, type Command } from './ui/Palette'
 import { JsonPanel, Problems } from './ui/Panels'
 import { SetupDialog } from './ui/Setup'
 import { PeopleDialog } from './ui/People'
+import { Records } from './ui/Records'
+import { ViewAs } from './ui/ViewAs'
+import { processRoleIds, viewerName, type Viewer } from './views'
 import { ExportDialog, GitHubDialog, ImportDialog } from './ui/Transfer'
 import type { SavedConnection } from './storage/github'
 import { supportsLocalFolders, recentFolders, type RecentFolder } from './storage/local'
 import { savedConnections } from './storage/github'
 
-type Tab = 'matrix' | 'details' | 'problems' | 'json'
+type Tab = 'matrix' | 'records' | 'details' | 'problems' | 'json'
 type Dlg =
   | { kind: 'new'; folder?: string }
   | { kind: 'import'; file?: File; text?: string }
@@ -50,7 +53,7 @@ const importable = (text: string) => {
   }
 }
 
-const TABS: [Tab, string][] = [['matrix', 'RACI'], ['details', 'Details'], ['problems', 'Problems'], ['json', 'JSON']]
+const TABS: [Tab, string][] = [['matrix', 'RACI'], ['records', 'Records'], ['details', 'Details'], ['problems', 'Problems'], ['json', 'JSON']]
 
 /** True while the person is typing in a field, so single-key shortcuts must stay out of the way. */
 const typing = (t: EventTarget | null) => {
@@ -69,7 +72,8 @@ function Shell() {
   // steps selected together (two or more); the primary `selection` is always one of them
   const [group, setGroup] = useState<string[]>([])
   const [tab, setTab] = useState<Tab>('matrix')
-  const [focusRole, setFocusRole] = useState<string>()
+  // whose view of the process this is: a role or a person, or everyone
+  const [viewer, setViewer] = useState<Viewer>()
   // one-shot request to put the cursor in the name field of a step or link ("step:id" / "link:id")
   const [focusReq, setFocusReq] = useState<string | null>(null)
   const [dialog, setDialog] = useState<Dlg | null>(null)
@@ -82,9 +86,14 @@ function Shell() {
   const closeMenu = useCallback(() => setMenu(null), [])
 
   const file = s.file
-  const issues = useMemo<Issue[]>(() => (s.open ? validate(file, settings.rules) : []), [s.open, file, settings.rules])
+  const issues = useMemo<Issue[]>(() => (s.open ? validate(file, settings.rules, s.lookup) : []), [s.open, file, settings.rules, s.lookup])
+  const cat = useMemo(() => ({ catalog: s.catalog, ready: s.catalogReady, ensure: () => s.ensureCatalog(), open: (path: string) => void s.openPath(path) }), [s.catalog, s.catalogReady, s.ensureCatalog, s.openPath])
+  const processNames = useMemo(() => new Map([...s.catalog.byId].map(([id, e]) => [id, e.file?.name ?? id])), [s.catalog])
   const issuesByStep = useMemo(() => byStep(issues), [issues])
   const roleNames = useMemo(() => new Map(file.roles.map((r) => [r.id, r.name])), [file.roles])
+  const focusRoles = useMemo(() => (viewer ? processRoleIds(file, s.workspace, viewer) : undefined), [viewer, file, s.workspace])
+  const focusLabel = viewer ? viewerName(file, s.workspace, viewer) : undefined
+  const viewAs = <ViewAs file={file} ws={s.workspace} viewer={viewer} onChange={setViewer} />
   const roomy = useWide(1500)
   const [overlay, setOverlay] = useState(false)
   // beside the diagram on wide screens (open by default only when there is room), over it on a phone
@@ -98,7 +107,8 @@ function Shell() {
   useEffect(() => {
     setSelection(null)
     setGroup([])
-    setFocusRole(undefined)
+    // a person is the same person in every process; a role belongs to one
+    setViewer((v) => (v?.kind === 'person' ? v : undefined))
     setTab((t) => (t === 'details' ? 'matrix' : t))
   }, [docKey, s.open])
   // a pending "put the cursor in the name field" only applies to the thing it was asked for
@@ -110,8 +120,8 @@ function Shell() {
   useEffect(() => {
     if (selection?.kind === 'step' && !file.nodes.some((n) => n.id === selection.id)) setSelection(null)
     if (selection?.kind === 'link' && !file.edges.some((e) => e.id === selection.id)) setSelection(null)
-    if (focusRole && !file.roles.some((r) => r.id === focusRole)) setFocusRole(undefined)
-  }, [file, selection, focusRole])
+    if (viewer?.kind === 'role' && !file.roles.some((r) => r.id === viewer.id)) setViewer(undefined)
+  }, [file, selection, viewer])
   // a group only lives while its steps exist and the main selection is one of them
   useEffect(() => {
     if (!group.length) return
@@ -274,7 +284,7 @@ function Shell() {
   /** The menu for a right click: on a step (or several), a link, or empty space. */
   const openMenu = (target: ContextTarget, at: { x: number; y: number }) => {
     const f = s.getFile()
-    const typeName: Record<string, string> = { task: 'Task', decision: 'Decision', start: 'Start', end: 'End' }
+    const typeName: Record<string, string> = { task: 'Task', decision: 'Decision', start: 'Start', end: 'End', document: 'Document', process: 'Process' }
     const lanes = f.lanes ?? []
     let label = 'Menu'
     let items: MenuItem[] = []
@@ -342,6 +352,8 @@ function Shell() {
         { label: 'Add a decision here', icon: 'plus', onSelect: () => create(undefined, target.at, 'decision') },
         { label: 'Add a start here', icon: 'plus', onSelect: () => create(undefined, target.at, 'start') },
         { label: 'Add an end here', icon: 'plus', onSelect: () => create(undefined, target.at, 'end') },
+        { label: 'Add a document here', icon: 'plus', onSelect: () => create(undefined, target.at, 'document') },
+        { label: 'Add a process here', icon: 'plus', onSelect: () => create(undefined, target.at, 'process') },
         'sep',
         { label: clip ? `Paste ${plural(clip.nodes.length, 'step')}` : 'Paste', icon: 'copy', hint: 'Ctrl+V', disabled: !clip, onSelect: () => pasteNow() },
         { label: 'Tidy the layout', icon: 'sparkles', onSelect: doTidy },
@@ -408,6 +420,8 @@ function Shell() {
     { id: 'add-decision', label: 'Add a decision', icon: 'plus', disabled: !open, words: 'step branch yes no', run: () => addAfter(undefined, 'decision') },
     { id: 'add-start', label: 'Add a start', icon: 'plus', disabled: !open, run: () => addAfter(undefined, 'start') },
     { id: 'add-end', label: 'Add an end', icon: 'plus', disabled: !open, run: () => addAfter(undefined, 'end') },
+    { id: 'add-document', label: 'Add a document', icon: 'plus', disabled: !open, words: 'record file page paper form', run: () => addAfter(undefined, 'document') },
+    { id: 'add-process', label: 'Add a process step', icon: 'plus', disabled: !open, words: 'subprocess sub-process another linked', run: () => addAfter(undefined, 'process') },
     { id: 'tidy', label: 'Tidy the layout', icon: 'sparkles', disabled: !open, words: 'arrange organise clean', run: doTidy },
     { id: 'fit', label: 'Fit the diagram in the window', hint: 'F', icon: 'fit', disabled: !open, words: 'zoom', run: () => canvas.current?.fit() },
     { id: 'roles', label: 'Roles…', icon: 'users', disabled: !open, words: 'people columns', run: () => setDialog({ kind: 'setup', tab: 'roles' }) },
@@ -595,6 +609,9 @@ function Shell() {
     { label: 'Decision', icon: 'plus', onSelect: () => addAfter(undefined, 'decision') },
     { label: 'Start', icon: 'plus', onSelect: () => addAfter(undefined, 'start') },
     { label: 'End', icon: 'plus', onSelect: () => addAfter(undefined, 'end') },
+    'sep',
+    { label: 'Document', icon: 'plus', onSelect: () => addAfter(undefined, 'document') },
+    { label: 'Process', icon: 'plus', onSelect: () => addAfter(undefined, 'process') },
   ]
 
   const problemCount = issues.length
@@ -627,11 +644,28 @@ function Shell() {
             selected={selectedStep}
             issues={issues}
             order={settings.matrixOrder}
-            focusRole={focusRole}
-            onFocusRole={setFocusRole}
+            focusRoles={focusRoles}
+            focusLabel={focusLabel}
+            onFocusRole={(id) => setViewer(id ? { kind: 'role', id } : undefined)}
+            viewAs={viewAs}
             onPick={(id) => (setSelection({ kind: 'step', id }), canvas.current?.reveal(id))}
             onEdit={edit}
             onSetup={() => setDialog({ kind: 'setup', tab: 'roles' })}
+          />
+        )}
+        {tab === 'records' && (
+          <Records
+            file={file}
+            ws={s.workspace}
+            path={s.path}
+            viewer={viewer}
+            focusRoles={focusRoles}
+            focusLabel={focusLabel}
+            viewAs={viewAs}
+            selected={selectedStep}
+            onPick={(id) => (setSelection({ kind: 'step', id }), canvas.current?.reveal(id))}
+            onAddDocument={() => addAfter(undefined, 'document')}
+            onClearViewer={() => setViewer(undefined)}
           />
         )}
         {tab === 'details' && group.length >= 2 && (
@@ -658,6 +692,7 @@ function Shell() {
             onDuplicate={duplicate}
             onAddAfter={(id) => addAfter(id)}
             onSetup={() => setDialog({ kind: 'setup', tab: 'roles' })}
+            cat={cat}
           />
         )}
         {tab === 'problems' && (
@@ -668,7 +703,7 @@ function Shell() {
             onPick={(i) => {
               if (i.step) (setSelection({ kind: 'step', id: i.step }), canvas.current?.reveal(i.step), setTab('details'))
               else if (i.link) (setSelection({ kind: 'link', id: i.link }), setTab('details'))
-              else if (i.role) (setFocusRole(i.role), setTab('matrix'))
+              else if (i.role) (setViewer({ kind: 'role', id: i.role }), setTab('matrix'))
             }}
           />
         )}
@@ -753,7 +788,8 @@ function Shell() {
                   group={group}
                   issues={issuesByStep}
                   roleNames={roleNames}
-                  focusRole={focusRole}
+                  processNames={processNames}
+                  focusRoles={focusRoles}
                   settings={settings}
                   wide={wide}
                   onSelect={select}
@@ -767,10 +803,10 @@ function Shell() {
                   onAddAfter={(id) => addAfter(id)}
                   onEditRequest={(sel) => (setSelection(sel), showPanel('details'), askName(sel))}
                 />
-                {focusRole && (
+                {viewer && (
                   <div className="focus-chip" role="status">
-                    Showing {roleNames.get(focusRole)}
-                    <button className="icon-btn small" aria-label="Show everyone" onClick={() => setFocusRole(undefined)}><Icon name="close" size={14} /></button>
+                    Showing {focusLabel}
+                    <button className="icon-btn small" aria-label="Show everyone" onClick={() => setViewer(undefined)}><Icon name="close" size={14} /></button>
                   </div>
                 )}
                 {!file.nodes.length && (

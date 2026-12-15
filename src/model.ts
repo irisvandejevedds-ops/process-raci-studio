@@ -1,6 +1,7 @@
 // Edits on a process file. Every function returns a new file; nothing is changed in place.
+import { titleFromAddress } from './attachments'
 import { COL_W, GAP, LABEL_W, LANE_H, NODE_H, NODE_W, PAD, bandAt, layout, columns } from './layout'
-import { LETTERS, hasRaci, type Letter, type Lane, type Link, type Point, type ProcessFile, type Raci, type Role, type Step } from './types'
+import { LETTERS, STEP_TYPES, hasRaci, type Access, type Attachment, type Handoff, type Letter, type Lane, type Link, type Point, type ProcessFile, type ProcessRef, type Raci, type Role, type Step } from './types'
 
 export * from './types'
 export { COL_W, GAP, LABEL_W, LANE_H, NODE_H, NODE_W, PAD, layout, columns } from './layout'
@@ -139,7 +140,7 @@ export function copySteps(file: ProcessFile, ids: Iterable<string>): StepClip | 
   const nodes = file.nodes.filter((n) => want.has(n.id)).map((n) => ({ ...structuredClone(n), position: { ...L.rel.get(n.id)! } }))
   if (!nodes.length) return null
   const have = new Set(nodes.map((n) => n.id))
-  const roleIds = new Set(nodes.flatMap((n) => LETTERS.flatMap((l) => n.raci?.[l] ?? [])))
+  const roleIds = new Set(nodes.flatMap((n) => [...LETTERS.flatMap((l) => n.raci?.[l] ?? []), ...(n.access?.editors ?? []), ...(n.access?.readers ?? [])]))
   const laneIds = new Set(nodes.map((n) => n.lane).filter((l): l is string => !!l))
   return {
     kind: CLIP_KIND,
@@ -233,9 +234,13 @@ export function pasteSteps(file: ProcessFile, clip: StepClip, opts: { nudge?: nu
       const mapped = (n.raci?.[l] ?? []).map((r) => roleMap.get(r)).filter((r): r is string => !!r)
       if (mapped.length) raci[l] = [...new Set(mapped)]
     }
-    const { lane: _lane, raci: _raci, position: _position, ...rest } = structuredClone(n)
+    const { lane: _lane, raci: _raci, position: _position, access: _access, ...rest } = structuredClone(n)
     const at = freeSpot(work, lane, { x: (n.position?.x ?? 20) + shift, y: (n.position?.y ?? 20) + shift })
-    const step: Step = { ...rest, id: idMap.get(n.id)!, ...(lane ? { lane } : {}), position: at, ...(Object.keys(raci).length ? { raci } : {}) }
+    const access = cleanAccess({
+      editors: (n.access?.editors ?? []).map((r) => roleMap.get(r)).filter((r): r is string => !!r),
+      readers: (n.access?.readers ?? []).map((r) => roleMap.get(r)).filter((r): r is string => !!r),
+    })
+    const step: Step = { ...rest, id: idMap.get(n.id)!, ...(lane ? { lane } : {}), position: at, ...(Object.keys(raci).length ? { raci } : {}), ...(access ? { access } : {}) }
     work = { ...work, nodes: [...work.nodes, step] }
     ids.push(step.id)
   }
@@ -292,6 +297,101 @@ export function changeLane(file: ProcessFile, id: string, lane: string | undefin
 
 export function setStepType(file: ProcessFile, id: string, type: string): ProcessFile {
   return updateStep(file, id, (s) => ({ ...s, type }))
+}
+
+// ---- attachments, access, hand-offs ----
+
+const nextItemId = (items: { id: string }[], prefix: string) => uniqueId(items.map((i) => i.id), `${prefix}${items.length + 1}`)
+
+/** Adds a hyperlink or storage path to a step. A blank address adds nothing. */
+export function addAttachment(step: Step, draft: { url: string; title?: string; platform?: string }): Step {
+  const url = draft.url.trim()
+  if (!url) return step
+  const list = step.attachments ?? []
+  const item: Attachment = { id: nextItemId(list, 'a'), title: (draft.title ?? '').trim() || titleFromAddress(url), url, ...(draft.platform ? { platform: draft.platform } : {}) }
+  return { ...step, attachments: [...list, item] }
+}
+
+export function updateAttachment(step: Step, id: string, patch: Partial<Pick<Attachment, 'title' | 'url' | 'platform'>>): Step {
+  if (!step.attachments) return step
+  const attachments = step.attachments.map((a) => {
+    if (a.id !== id) return a
+    const next = { ...a, ...patch }
+    if (!next.platform) delete next.platform
+    return next
+  })
+  return { ...step, attachments }
+}
+
+export function removeAttachment(step: Step, id: string): Step {
+  const attachments = (step.attachments ?? []).filter((a) => a.id !== id)
+  const { attachments: _gone, ...rest } = step
+  return attachments.length ? { ...rest, attachments } : rest
+}
+
+export function moveAttachment(step: Step, id: string, delta: number): Step {
+  const list = step.attachments ?? []
+  const from = list.findIndex((a) => a.id === id)
+  const to = from + delta
+  if (from < 0 || to < 0 || to >= list.length) return step
+  const next = [...list]
+  next.splice(to, 0, next.splice(from, 1)[0])
+  return { ...step, attachments: next }
+}
+
+function withoutRole(a: Access, role: string): Access {
+  return { editors: a.editors?.filter((r) => r !== role), readers: a.readers?.filter((r) => r !== role) }
+}
+/** Access without empty lists, or undefined when nobody is named. */
+export function cleanAccess(a: Access | undefined): Access | undefined {
+  if (!a) return undefined
+  const out: Access = {}
+  if (a.editors?.length) out.editors = [...new Set(a.editors)]
+  if (a.readers?.length) out.readers = [...new Set(a.readers)]
+  return out.editors || out.readers ? out : undefined
+}
+
+/** Gives a role edit or read-only access to a document, or takes it away. Someone who can edit can also read, so the two lists never overlap. */
+export function setAccess(step: Step, role: string, level: 'editors' | 'readers' | 'none'): Step {
+  const base = withoutRole(step.access ?? {}, role)
+  if (level !== 'none') base[level] = [...(base[level] ?? []), role]
+  const access = cleanAccess(base)
+  const { access: _old, ...rest } = step
+  return access ? { ...rest, access } : rest
+}
+export const accessOf = (step: Step, role: string): 'editors' | 'readers' | 'none' =>
+  step.access?.editors?.includes(role) ? 'editors' : step.access?.readers?.includes(role) ? 'readers' : 'none'
+
+export function addHandoff(step: Step, to: ProcessRef & { step: string }, label?: string): Step {
+  const list = step.handoffs ?? []
+  if (list.some((h) => h.process === to.process && h.step === to.step)) return step
+  const item: Handoff = { id: nextItemId(list, 'h'), process: to.process, step: to.step, ...(to.path ? { path: to.path } : {}), ...(label?.trim() ? { label: label.trim() } : {}) }
+  return { ...step, handoffs: [...list, item] }
+}
+
+export function updateHandoff(step: Step, id: string, patch: Partial<Pick<Handoff, 'label' | 'process' | 'step' | 'path'>>): Step {
+  if (!step.handoffs) return step
+  return {
+    ...step,
+    handoffs: step.handoffs.map((h) => {
+      if (h.id !== id) return h
+      const next = { ...h, ...patch }
+      if (!next.label) delete next.label
+      if (!next.path) delete next.path
+      return next
+    }),
+  }
+}
+
+export function removeHandoff(step: Step, id: string): Step {
+  const handoffs = (step.handoffs ?? []).filter((h) => h.id !== id)
+  const { handoffs: _gone, ...rest } = step
+  return handoffs.length ? { ...rest, handoffs } : rest
+}
+
+export function setSubprocess(step: Step, ref: ProcessRef | undefined): Step {
+  const { subprocess: _old, ...rest } = step
+  return ref ? { ...rest, subprocess: { process: ref.process, ...(ref.step ? { step: ref.step } : {}), ...(ref.path ? { path: ref.path } : {}) } } : rest
 }
 
 // ---- links ----
@@ -400,9 +500,9 @@ export function deleteRole(file: ProcessFile, id: string): ProcessFile {
     roles: file.roles.filter((r) => r.id !== id),
     lanes: file.lanes?.map((l) => (l.roles ? { ...l, roles: l.roles.filter((r) => r !== id) } : l)),
     nodes: file.nodes.map((n) => {
-      if (!n.raci) return n
       let s = n
-      for (const l of LETTERS) if (n.raci[l]?.includes(id)) s = setLetters(s, id, lettersFor(s, id).filter((x) => x !== l))
+      if (n.raci) for (const l of LETTERS) if (n.raci[l]?.includes(id)) s = setLetters(s, id, lettersFor(s, id).filter((x) => x !== l))
+      if (s.access && (s.access.editors?.includes(id) || s.access.readers?.includes(id))) s = { ...s, access: cleanAccess(withoutRole(s.access, id)) }
       return s
     }),
   }
@@ -540,7 +640,11 @@ const KEYS = {
   file: ['$schema', 'schemaVersion', 'id', 'name', 'description', 'roles', 'lanes', 'nodes', 'edges', 'metadata'],
   role: ['id', 'name', 'department', 'metadata'],
   lane: ['id', 'name', 'roles', 'metadata'],
-  node: ['id', 'type', 'label', 'lane', 'position', 'description', 'sla', 'notes', 'raci', 'metadata'],
+  node: ['id', 'type', 'label', 'lane', 'position', 'description', 'sla', 'notes', 'raci', 'attachments', 'access', 'subprocess', 'handoffs', 'metadata'],
+  attachment: ['id', 'title', 'url', 'platform'],
+  access: ['editors', 'readers'],
+  ref: ['process', 'step', 'path'],
+  handoff: ['id', 'process', 'step', 'path', 'label'],
   edge: ['id', 'source', 'target', 'label', 'condition', 'metadata'],
 }
 
@@ -562,6 +666,10 @@ export function serialize(file: ProcessFile): string {
     const node = ordered(n, KEYS.node)
     if (n.position) node.position = { x: n.position.x, y: n.position.y }
     if (n.raci) node.raci = ordered(n.raci, ['R', 'A', 'C', 'I'])
+    if (n.attachments) node.attachments = n.attachments.map((a) => ordered(a, KEYS.attachment))
+    if (n.access) node.access = ordered(n.access, KEYS.access)
+    if (n.subprocess) node.subprocess = ordered(n.subprocess, KEYS.ref)
+    if (n.handoffs) node.handoffs = n.handoffs.map((h) => ordered(h, KEYS.handoff))
     return node
   })
   out.edges = file.edges.map((e) => ordered(e, KEYS.edge))
@@ -599,11 +707,36 @@ export function shapeProblems(data: unknown): string[] {
     if (!isObj(n)) return void out.push(`Step ${i + 1} is not an object`)
     id(n.id, `Step ${i + 1}`)
     const name = `Step "${String(n.id)}"`
-    if (typeof n.type !== 'string' || !(['start', 'task', 'decision', 'end'].includes(n.type) || /^x-[A-Za-z0-9_-]+$/.test(n.type))) out.push(`${name} has an unknown type ${JSON.stringify(n.type)}`)
+    if (typeof n.type !== 'string' || !((STEP_TYPES as readonly string[]).includes(n.type) || /^x-[A-Za-z0-9_-]+$/.test(n.type))) out.push(`${name} has an unknown type ${JSON.stringify(n.type)}`)
     if (typeof n.label !== 'string') out.push(`${name} needs a label`)
     if (n.lane !== undefined && typeof n.lane !== 'string') out.push(`${name} lane must be a lane id`)
     if (n.position !== undefined && !(isObj(n.position) && typeof n.position.x === 'number' && typeof n.position.y === 'number')) out.push(`${name} position must be {x, y} numbers`)
     for (const k of ['description', 'sla', 'notes']) if (n[k] !== undefined && typeof n[k] !== 'string') out.push(`${name} ${k} must be text`)
+    if (n.attachments !== undefined) {
+      if (!Array.isArray(n.attachments)) out.push(`${name} attachments must be a list`)
+      else
+        n.attachments.forEach((a: unknown, k: number) => {
+          if (!isObj(a)) return void out.push(`${name} attachment ${k + 1} is not an object`)
+          id(a.id, `${name} attachment ${k + 1}`)
+          if (typeof a.title !== 'string') out.push(`${name} attachment ${k + 1} needs a title`)
+          if (typeof a.url !== 'string' || !a.url.trim()) out.push(`${name} attachment ${k + 1} needs an address`)
+          if (a.platform !== undefined && typeof a.platform !== 'string') out.push(`${name} attachment ${k + 1} platform must be text`)
+        })
+    }
+    if (n.access !== undefined) {
+      if (!isObj(n.access)) out.push(`${name} access must be an object`)
+      else for (const k of ['editors', 'readers']) if (n.access[k] !== undefined && !(Array.isArray(n.access[k]) && (n.access[k] as unknown[]).every((x) => typeof x === 'string'))) out.push(`${name} access.${k} must be a list of role ids`)
+    }
+    if (n.subprocess !== undefined && !(isObj(n.subprocess) && typeof n.subprocess.process === 'string' && n.subprocess.process)) out.push(`${name} subprocess must name a process`)
+    if (n.handoffs !== undefined) {
+      if (!Array.isArray(n.handoffs)) out.push(`${name} handoffs must be a list`)
+      else
+        n.handoffs.forEach((h: unknown, k: number) => {
+          if (!isObj(h)) return void out.push(`${name} hand-off ${k + 1} is not an object`)
+          id(h.id, `${name} hand-off ${k + 1}`)
+          if (typeof h.process !== 'string' || !h.process || typeof h.step !== 'string' || !h.step) out.push(`${name} hand-off ${k + 1} needs a process and a step`)
+        })
+    }
     if (n.raci !== undefined) {
       if (!isObj(n.raci)) out.push(`${name} raci must be an object`)
       else for (const l of LETTERS) if (n.raci[l] !== undefined && !(Array.isArray(n.raci[l]) && (n.raci[l] as unknown[]).every((x) => typeof x === 'string'))) out.push(`${name} raci.${l} must be a list of role ids`)
@@ -641,6 +774,14 @@ export function integrity(file: ProcessFile): string[] {
   for (const n of file.nodes) {
     if (n.lane && !lanes.has(n.lane)) out.push(`Step "${n.id}" is in missing lane "${n.lane}"`)
     for (const l of LETTERS) for (const r of n.raci?.[l] ?? []) if (!roles.has(r)) out.push(`Step "${n.id}" ${l} uses missing role "${r}"`)
+    for (const k of ['editors', 'readers'] as const) for (const r of n.access?.[k] ?? []) if (!roles.has(r)) out.push(`Step "${n.id}" ${k} uses missing role "${r}"`)
+    for (const [list, what] of [[n.attachments, 'attachment'], [n.handoffs, 'hand-off']] as const) {
+      const seen = new Set<string>()
+      for (const i of list ?? []) {
+        if (seen.has(i.id)) out.push(`Step "${n.id}" has two ${what}s with the id "${i.id}"`)
+        seen.add(i.id)
+      }
+    }
   }
   for (const l of file.lanes ?? []) for (const r of l.roles ?? []) if (!roles.has(r)) out.push(`Lane "${l.id}" lists missing role "${r}"`)
   return out

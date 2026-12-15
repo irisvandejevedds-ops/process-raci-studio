@@ -91,9 +91,9 @@ export function SettingsDialog(props: { settings: Settings; onChange(patch: Part
 
         <h3 ref={checks as React.RefObject<HTMLHeadingElement>}>Checks</h3>
         <p className="hint">Choose which problems the Problems list and the warning marks look for.</p>
-        {(['RACI', 'Map'] as const).map((group) => (
+        {(['RACI', 'Map', 'Records'] as const).map((group) => (
           <div key={group} className="rule-group">
-            <h4>{group === 'Map' ? 'Diagram' : group}</h4>
+            <h4>{group === 'Map' ? 'Diagram' : group === 'Records' ? 'Documents and links' : group}</h4>
             {RULES.filter((r) => r.group === group).map((r) => (
               <Switch key={r.id} checked={ruleOn(s.rules, r.id)} onChange={(on) => set({ rules: { ...s.rules, [r.id]: on } })} label={r.label} help={r.help || undefined} />
             ))}

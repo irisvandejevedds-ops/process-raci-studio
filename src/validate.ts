@@ -5,8 +5,9 @@ export type RuleId =
   | 'raci.noAccountable' | 'raci.manyAccountable' | 'raci.noResponsible' | 'raci.laneMismatch' | 'raci.unusedRole'
   | 'map.noStart' | 'map.manyStarts' | 'map.noEnd' | 'map.unconnected' | 'map.unreachable' | 'map.deadEnd'
   | 'map.decisionBranches' | 'map.unlabeledBranch' | 'map.emptyLabel' | 'map.noLane'
+  | 'rec.noLocation' | 'rec.noEditor' | 'ref.noProcess' | 'ref.missingProcess' | 'ref.missingStep' | 'ref.wrongTarget'
 
-export interface Rule { id: RuleId; group: 'RACI' | 'Map'; label: string; help: string; on: boolean }
+export interface Rule { id: RuleId; group: 'RACI' | 'Map' | 'Records'; label: string; help: string; on: boolean }
 
 export const RULES: Rule[] = [
   { id: 'raci.noAccountable', group: 'RACI', label: 'Step has no Accountable', help: 'Every task needs exactly one owner of the outcome.', on: true },
@@ -24,6 +25,12 @@ export const RULES: Rule[] = [
   { id: 'map.unlabeledBranch', group: 'Map', label: 'Decision branch has no label', help: 'Label the links out of a decision, such as Yes and No.', on: true },
   { id: 'map.emptyLabel', group: 'Map', label: 'Step has no name', help: '', on: true },
   { id: 'map.noLane', group: 'Map', label: 'Step is not in a lane', help: 'Only when the process has lanes.', on: true },
+  { id: 'rec.noLocation', group: 'Records', label: 'Document has no location', help: 'A link or a path that says where the document is kept.', on: true },
+  { id: 'rec.noEditor', group: 'Records', label: 'Document has nobody who can edit it', help: 'Name at least one role that may change it.', on: false },
+  { id: 'ref.noProcess', group: 'Records', label: 'Process step names no process', help: 'Choose which process the step stands for.', on: true },
+  { id: 'ref.missingProcess', group: 'Records', label: 'Link to a process that is not in the workspace', help: 'The other process was deleted, renamed or is in another folder.', on: true },
+  { id: 'ref.missingStep', group: 'Records', label: 'Link to a step that is not in the other process', help: 'The step was deleted or its id changed.', on: true },
+  { id: 'ref.wrongTarget', group: 'Records', label: 'Hand-off does not go from an end to a start, or to a document', help: 'A hand-off connects the end of one process to the start of another, or points at a document.', on: true },
 ]
 
 export type RuleConfig = Partial<Record<RuleId, boolean>>
@@ -38,7 +45,10 @@ export interface Issue {
 
 export const ruleOn = (cfg: RuleConfig | undefined, id: RuleId) => cfg?.[id] ?? RULES.find((r) => r.id === id)!.on
 
-export function validate(file: ProcessFile, cfg?: RuleConfig): Issue[] {
+/** Finds another process of the workspace by id. Given to validate() so links between processes can be checked. */
+export type ProcessLookup = (id: string) => Pick<ProcessFile, 'id' | 'name' | 'nodes'> | undefined
+
+export function validate(file: ProcessFile, cfg?: RuleConfig, lookup?: ProcessLookup): Issue[] {
   const on = (id: RuleId) => ruleOn(cfg, id)
   const out: Issue[] = []
   const add = (rule: RuleId, message: string, extra: Partial<Issue> = {}) => on(rule) && out.push({ rule, message, ...extra })
@@ -53,6 +63,21 @@ export function validate(file: ProcessFile, cfg?: RuleConfig): Issue[] {
       if (r.length === 0) add('raci.noResponsible', 'No Responsible', { step: s.id })
       const lane = file.lanes?.find((l) => l.id === s.lane)
       if (lane?.roles?.length && r.some((id) => !lane.roles!.includes(id))) add('raci.laneMismatch', 'Responsible role is outside this lane', { step: s.id })
+    }
+    if (s.type === 'document' && !s.attachments?.length) add('rec.noLocation', 'Document has no location', { step: s.id })
+    if (s.type === 'document' && !s.access?.editors?.length) add('rec.noEditor', 'Nobody is named who can edit this document', { step: s.id })
+    if (s.type === 'process' && !s.subprocess?.process) add('ref.noProcess', 'This step names no process', { step: s.id })
+    if (lookup) {
+      const check = (ref: { process: string; step?: string }, kind: 'subprocess' | 'handoff') => {
+        const other = ref.process === file.id ? file : lookup(ref.process)
+        if (!other) return void add('ref.missingProcess', `The process “${ref.process}” is not in the workspace`, { step: s.id })
+        if (!ref.step) return
+        const target = other.nodes.find((n) => n.id === ref.step)
+        if (!target) return void add('ref.missingStep', `${other.name ?? other.id} has no step “${ref.step}”`, { step: s.id })
+        if (kind === 'handoff' && !((s.type === 'end' && target.type === 'start') || target.type === 'document')) add('ref.wrongTarget', `${name(s)} hands off to ${target.label || target.id}, which is neither a start nor a document`, { step: s.id })
+      }
+      if (s.subprocess?.process) check(s.subprocess, 'subprocess')
+      for (const h of s.handoffs ?? []) check(h, 'handoff')
     }
     if (!s.label.trim()) add('map.emptyLabel', 'Step has no name', { step: s.id })
     if (file.lanes?.length && !file.lanes.some((l) => l.id === s.lane)) add('map.noLane', 'Step is not in a lane', { step: s.id })
@@ -79,8 +104,8 @@ export function validate(file: ProcessFile, cfg?: RuleConfig): Issue[] {
   for (const s of file.nodes) {
     const none = !out_.get(s.id)?.length && !in_.get(s.id)?.length
     if (none && file.nodes.length > 1) add('map.unconnected', `${name(s)} has no links`, { step: s.id })
-    else if (starts.length && !reached.has(s.id)) add('map.unreachable', `${name(s)} cannot be reached from a start step`, { step: s.id })
-    if (!none && s.type !== 'end' && !out_.get(s.id)?.length) add('map.deadEnd', `${name(s)} leads nowhere`, { step: s.id })
+    else if (starts.length && !reached.has(s.id) && s.type !== 'document') add('map.unreachable', `${name(s)} cannot be reached from a start step`, { step: s.id })
+    if (!none && s.type !== 'end' && s.type !== 'document' && !out_.get(s.id)?.length) add('map.deadEnd', `${name(s)} leads nowhere`, { step: s.id })
     if (s.type === 'decision') {
       const outs = file.edges.filter((e) => e.source === s.id)
       if (outs.length < 2) add('map.decisionBranches', `${name(s)} needs at least two branches`, { step: s.id })

@@ -62,7 +62,9 @@ export class LocalDirectoryAdapter implements StorageAdapter {
         if (h.kind === 'directory') {
           if (depth < MAX_DEPTH && !name.startsWith('.') && !SKIP.has(name)) await walk(h as DirHandle, `${prefix}${name}/`, depth + 1)
         } else if (isRelevantPath(name)) {
-          out.push({ path: prefix + name, name })
+          // the stamp lets callers tell which files changed without reading them all again
+          const stat = await (h as FileHandle).getFile().then((f) => ({ revision: revisionOf(f), size: f.size }), () => ({}))
+          out.push({ path: prefix + name, name, ...stat })
         }
       }
     }

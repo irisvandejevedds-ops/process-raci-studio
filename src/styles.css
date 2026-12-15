@@ -289,6 +289,17 @@ dialog.dlg[open] { display: flex; }
 .step .shape polygon { fill: var(--surface); stroke: var(--amber); stroke-width: 1.6; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 2px rgba(14, 24, 34, 0.12)); }
 .step.active { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft), 0 1px 3px rgba(14, 24, 34, 0.1); }
 .step.grouped { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft), 0 1px 3px rgba(14, 24, 34, 0.1); }
+/* a document: a page with a wavy foot; a process: a box with a double bar down each side */
+.step.document { border: 0; background: none; box-shadow: none; padding: 0 14px 9px; }
+.step .shape path { fill: var(--surface); stroke: var(--C); stroke-width: 1.6; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 2px rgba(14, 24, 34, 0.12)); }
+.step.document.active { box-shadow: none; }
+.step.document.active path, .step.document.grouped path { stroke: var(--accent); stroke-width: 2.6; }
+.step.process { border-color: var(--accent); padding: 3px 20px; }
+.step.process::before, .step.process::after { content: ''; position: absolute; top: 0; bottom: 0; width: 1.5px; background: var(--accent); }
+.step.process::before { left: 9px; }
+.step.process::after { right: 9px; }
+.step-marks { position: absolute; z-index: 2; right: 4px; bottom: -9px; display: flex; gap: 3px; }
+.step-marks span { display: inline-flex; align-items: center; gap: 2px; height: 17px; padding: 0 4px; font: 600 10px/1 var(--font); color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .step.decision.active { box-shadow: none; }
 .step.decision.active polygon { stroke: var(--accent); stroke-width: 2.6; }
 .step.dim { opacity: 0.32; }
@@ -362,6 +373,8 @@ dialog.dlg[open] { display: flex; }
 .type-chip.decision { background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber); }
 .type-chip.start { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
 .type-chip.end { background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber); }
+.type-chip.document { background: color-mix(in srgb, var(--C) 16%, transparent); color: var(--C); }
+.type-chip.process { background: var(--accent-soft); color: var(--accent); box-shadow: inset 2px 0 0 var(--accent), inset -2px 0 0 var(--accent); }
 .issues { list-style: none; padding: 8px 10px; margin: 0 0 10px; background: var(--warn-soft); border-radius: var(--radius); color: var(--warn); font-size: 0.9rem; }
 .issues li { display: flex; gap: 6px; align-items: flex-start; margin: 2px 0; }
 .issues .icon { margin-top: 3px; }
@@ -596,3 +609,55 @@ details.colors > summary { cursor: pointer; padding: 8px 10px; font-weight: 600;
 /* the three dots: drawn as dots by a zero-length stroke, so they need weight and the main text colour */
 .icon-btn.more-btn { color: var(--ink); }
 .icon-btn.more-btn svg { stroke-width: 3.6; }
+
+/* files, web links and document access on a step */
+.attach-list { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 8px; }
+.attach { display: grid; gap: 4px; padding: 6px; border: 1px solid var(--line-soft); border-radius: var(--radius-sm); background: var(--surface); }
+.attach-top { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 2px; align-items: center; }
+.attach-bottom { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.attach-bottom select { flex: 1 1 120px; min-width: 0; }
+.attach input.mono { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 0.86rem; }
+.attach a.btn { text-decoration: none; }
+.files .field-row, .access + .files .field-row { grid-template-columns: 1fr auto; }
+.toggle.access-edit, .toggle.access-read { width: auto; padding: 0 9px; font-size: 0.82rem; font-weight: 650; }
+.toggle.access-edit[aria-pressed='true'] { background: var(--R); }
+.toggle.access-read[aria-pressed='true'] { background: var(--C); }
+
+/* hand-offs and sub-processes */
+.handoff { display: grid; gap: 4px; margin-bottom: 8px; }
+.handoff-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 4px; align-items: center; }
+.handoff-to { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.incoming-handoffs { margin-top: 8px; }
+.incoming-handoffs ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.problem.small { font-size: 0.86rem; margin: 0; }
+
+/* looking through one role or person */
+.view-as { display: inline-flex; align-items: center; gap: 6px; font-size: 0.93rem; }
+.view-as span { color: var(--muted); }
+.view-as select { min-width: 0; max-width: 190px; }
+.step-letters .badge.access { background: var(--surface); color: var(--ink); border: 1px solid var(--line); font-weight: 650; padding: 0 5px; }
+.focus-note { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+
+/* the Records tab */
+.records { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.records .matrix-tools .spacer { flex: 1; }
+.records-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 0.9rem; }
+.records-table th, .records-table td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--line-soft); }
+.records-table thead th { position: sticky; top: 0; background: var(--surface-2); z-index: 1; font-weight: 650; color: var(--muted); white-space: nowrap; }
+.records-table th.stub, .records-table tbody th { position: sticky; left: 0; background: var(--surface); min-width: 130px; z-index: 1; font-weight: 600; }
+.records-table thead th.stub { z-index: 2; background: var(--surface-2); }
+.records-table tr.sel th, .records-table tr.sel td { background: var(--accent-soft); }
+.records-table td { min-width: 110px; }
+.chips { display: flex; flex-wrap: wrap; gap: 3px 4px; align-items: center; }
+.chip { display: inline-block; padding: 1px 7px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); font-size: 0.82rem; white-space: nowrap; }
+.chip-people { display: inline-flex; gap: 2px; align-items: center; margin-left: 2px; }
+.chip-people .avatar { box-shadow: 0 0 0 1.5px var(--surface); }
+.places { display: grid; gap: 3px; }
+.place { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; }
+.place b { font-size: 0.78rem; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: 0.02em; }
+.place a, .place .link { overflow-wrap: anywhere; text-align: left; }
+.relations { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
+.tag.rel-responsible { background: color-mix(in srgb, var(--R) 20%, var(--surface)); }
+.tag.rel-accountable { background: color-mix(in srgb, var(--A) 20%, var(--surface)); }
+.tag.rel-editor { background: color-mix(in srgb, var(--R) 12%, var(--surface)); }
+.tag.rel-reader { background: color-mix(in srgb, var(--C) 20%, var(--surface)); }

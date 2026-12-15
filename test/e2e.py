@@ -1636,6 +1636,292 @@ def people(app):
 
 
 @section
+def records(app):
+    """Document and Process steps, files and web links on any step, who can edit or read a document, sub-processes and hand-offs."""
+    PAYMENTS = '{"schemaVersion":1,"id":"payments","name":"Payments","roles":[{"id":"clerk","name":"AP Clerk"}],"nodes":[{"id":"begin","type":"start","label":"Payment requested"},{"id":"pay","type":"task","label":"Pay","raci":{"R":["clerk"],"A":["clerk"]}},{"id":"receipt","type":"document","label":"Receipt","raci":{"R":["clerk"],"A":["clerk"]}},{"id":"finish","type":"end","label":"Paid"}],"edges":[{"id":"e1","source":"begin","target":"pay"},{"id":"e2","source":"pay","target":"receipt"},{"id":"e3","source":"receipt","target":"finish"}]}'
+    app.open()
+    details = lambda: app.tab("Details")
+    files = lambda: app.pg.locator("fieldset.files")
+
+    # ---- two new kinds of step
+    n0 = app.nodes()
+    app.menu("Add a step", "^Document")
+    check("Add a step > Document adds a document", app.nodes() == n0 + 1 and app.pg.locator(".step.document").count() == 1, (app.nodes(), app.pg.locator(".step.document").count()))
+    check("the details say it is a document", app.pg.locator(".editor-head .type-chip").inner_text() == "Document")
+    check("and offer who can use it", app.pg.locator("fieldset.access").count() == 1)
+    app.pg.locator("#f-label").fill("Travel policy")
+    app.pg.wait_for_timeout(200)
+    doc_id = next(n["id"] for n in app.doc()["nodes"] if n["label"] == "Travel policy")
+    check("a document is drawn as a page, not a box", app.node(doc_id).locator(".step.document svg path").count() >= 1)
+    app.key("Escape")
+    n1 = app.nodes()
+    app.menu("Add a step", "^Process")
+    check("Add a step > Process adds a process step", app.nodes() == n1 + 1 and app.pg.locator(".step.process").count() == 1)
+    check("the details say it is a process and ask which one", app.pg.locator(".editor-head .type-chip").inner_text() == "Process" and app.pg.locator("fieldset.subprocess").count() == 1)
+    proc_id = next(n["id"] for n in app.doc()["nodes"] if n["type"] == "process")
+    app.key("Escape")
+    d = app.doc()
+    check("the file matches the schema", valid(d))
+
+    # ---- files and web links on a document
+    app.pick(doc_id)
+    details()
+    check("the document has a list for files and links, with a hint", files().count() == 1 and "Keep the documents" in files().inner_text())
+    box = app.pg.get_by_label("Add a web address or path", exact=True)
+    box.fill("https://contoso.sharepoint.com/sites/fin/Shared%20Documents/travel-policy.docx")
+    box.press("Enter")
+    app.pg.wait_for_timeout(200)
+    check("pasting an address adds it with a title from the file name", app.pg.locator(".attach").count() == 1 and app.pg.get_by_label("Title of travel policy.docx").count() + app.pg.locator(".attach-top input").first.input_value().count("travel") >= 1, app.pg.locator(".attach-top input").first.input_value())
+    check("the platform is worked out from the address", "Detected: SharePoint" in app.pg.locator(".attach select").first.inner_text())
+    link = app.pg.locator(".attach a.btn").first
+    check("Open is a real link that opens in a new tab without giving the page away", link.get_attribute("target") == "_blank" and "noopener" in (link.get_attribute("rel") or "") and (link.get_attribute("href") or "").startswith("https://contoso.sharepoint.com/"), (link.get_attribute("href"), link.get_attribute("rel")))
+    check("the diagram step shows that it has a link", app.node(doc_id).locator(".step-marks").count() == 1, app.node(doc_id).inner_text())
+    box.fill("\\\\fileserver\\finance\\expense-template.xlsx")
+    box.press("Enter")
+    app.pg.wait_for_timeout(200)
+    check("a network path is added too, with its own platform", app.pg.locator(".attach").count() == 2 and "Detected: Network share" in app.pg.locator(".attach select").nth(1).inner_text())
+    check("a path has no Open link, because a web page cannot open it", app.pg.locator(".attach").nth(1).locator("a.btn").count() == 0 and "Copy only" in app.pg.locator(".attach").nth(1).inner_text())
+    box.fill("javascript:alert(document.cookie)")
+    box.press("Enter")
+    app.pg.wait_for_timeout(200)
+    check("a script address is kept as text and can never be opened", app.pg.locator(".attach").count() == 3 and app.pg.locator(".attach").nth(2).locator("a.btn").count() == 0)
+    app.pg.locator(".attach").nth(2).get_by_role("button", name=re.compile("^Remove")).click()
+    app.pg.wait_for_timeout(150)
+    app.pg.get_by_role("button", name=re.compile("^Move expense-template.xlsx up")).click()
+    app.pg.wait_for_timeout(150)
+    titles = [i.input_value() for i in app.pg.locator(".attach-top input").all()]
+    check("links can be reordered and removed", len(titles) == 2 and titles[0] == "expense-template.xlsx", titles)
+    app.pg.locator(".attach-top input").first.fill("Expense template")
+    app.pg.locator(".attach select").first.select_option("other")
+    app.pg.wait_for_timeout(200)
+    d = app.doc()
+    att = app.step(d, doc_id)["attachments"]
+    check("the file holds the titles, addresses and the chosen platform", [a["title"] for a in att] == ["Expense template", "travel-policy.docx"] and att[0].get("platform") == "other" and "platform" not in att[1] and att[0]["url"].startswith("\\\\fileserver"), att)
+    check("and still matches the schema", valid(d))
+    app.pg.screenshot(path=str(SHOTS / "records-document.png"))
+
+    # ---- any step can carry files
+    app.pick("check")
+    details()
+    app.pg.get_by_label("Add a web address or path", exact=True).fill("https://example.com/handbook")
+    app.pg.get_by_role("button", name="Add this address").click()
+    app.pg.wait_for_timeout(200)
+    check("an ordinary task carries a link too", app.step(app.doc(), "check").get("attachments", [{}])[0].get("url") == "https://example.com/handbook")
+
+    # ---- who can edit and who can only read
+    app.pick(doc_id)
+    details()
+    acc = app.pg.locator("fieldset.access")
+    acc.get_by_role("button", name="AP Clerk can edit").click()
+    acc.get_by_role("button", name="Manager can only read").click()
+    app.pg.wait_for_timeout(200)
+    check("edit and read can be given per role", app.step(app.doc(), doc_id).get("access") == {"editors": ["clerk"], "readers": ["mgr"]}, app.step(app.doc(), doc_id).get("access"))
+    details()
+    acc.get_by_role("button", name="AP Clerk can only read").click()
+    app.pg.wait_for_timeout(200)
+    a = app.step(app.doc(), doc_id).get("access")
+    check("a role is never both: choosing read takes away edit", a == {"readers": ["mgr", "clerk"]}, a)
+    details()
+    check("the pressed state shows it", acc.get_by_role("button", name="AP Clerk can only read").get_attribute("aria-pressed") == "true" and acc.get_by_role("button", name="AP Clerk can edit").get_attribute("aria-pressed") == "false")
+    acc.get_by_role("button", name="AP Clerk can only read").click()
+    app.pg.wait_for_timeout(150)
+    check("pressing it again takes the access away", app.step(app.doc(), doc_id).get("access") == {"readers": ["mgr"]})
+    check("an ordinary task has no access section", (app.pick("check"), details(), app.pg.locator("fieldset.access").count())[2] == 0)
+
+    # ---- another process, to point at
+    app.settle()  # autosave waits for a pause in typing, and the reload below would drop what is not saved yet
+    app.pg.evaluate(PUT_STORED, ["payments.raci.json", PAYMENTS])
+    app.pg.get_by_role("button", name="Refresh the file list").click() if app.pg.locator(".explorer").count() else None
+    app.reload()
+    app.pick(proc_id)
+    details()
+    sel = app.pg.locator("#f-subprocess")
+    app.pg.wait_for_function("document.querySelector('#f-subprocess') && document.querySelectorAll('#f-subprocess option').length > 1", timeout=8000)
+    opts = sel.locator("option").all_inner_texts()
+    check("a process step lists the other processes, not this one", "Payments" in opts and not any("Invoice approval" in o for o in opts), opts)
+    sel.select_option("payments")
+    app.pg.wait_for_timeout(300)
+    d = app.doc()
+    p = app.step(d, proc_id)
+    check("choosing one records it by id, with the file as a hint", p.get("subprocess") == {"process": "payments", "path": "payments.raci.json"}, p.get("subprocess"))
+    check("an unnamed process step takes the process name", p["label"] == "Payments", p["label"])
+    details()
+    check("the diagram says which process it stands for", "Payments" in app.node(proc_id).inner_text())
+    check("and offers to open it", app.pg.get_by_role("button", name=re.compile("^Open Payments")).count() == 1)
+    check("no problem is reported for a process that exists", not any("not in the workspace" in t for t in app.pg.locator(".issues").all_inner_texts()))
+
+    # ---- hand-offs: the end of this process to the start of another, and to a document in it
+    app.pick("done")
+    details()
+    ho = app.pg.locator("fieldset.handoffs")
+    check("an end step offers hand-offs", ho.count() == 1)
+    pick = ho.get_by_label("Hand off to another process")
+    app.pg.wait_for_function("document.querySelectorAll('fieldset.handoffs select option').length > 1", timeout=8000)
+    opts = pick.locator("option, optgroup").evaluate_all("els => els.map(e => e.tagName + ':' + (e.label || e.textContent))")
+    check("it offers the start and the document of the other process, and no tasks", any("Start: Payment requested" in o for o in opts) and any("Document: Receipt" in o for o in opts) and not any("Pay" == o.split(":")[-1].strip() for o in opts), opts)
+    pick.select_option(label="Start: Payment requested")
+    app.pg.wait_for_timeout(250)
+    ho.get_by_label(re.compile("^Label for the hand-off")).fill("paid invoice")
+    app.pg.wait_for_timeout(250)
+    h = app.step(app.doc(), "done").get("handoffs")
+    details()
+    check("the hand-off is in the file, by process id and step id", h and h[0]["process"] == "payments" and h[0]["step"] == "begin" and h[0].get("label") == "paid invoice", h)
+    check("the same target is no longer offered", "Start: Payment requested" not in pick.inner_text())
+    pick.select_option(label="Document: Receipt")
+    app.pg.wait_for_timeout(250)
+    check("a second hand-off, to a document, can be added", len(app.step(app.doc(), "done")["handoffs"]) == 2)
+    details()
+    check("the diagram step shows hand-off marks", app.node("done").locator(".step-marks").count() == 1)
+    app.pick("check")
+    details()
+    check("a task is offered only documents", (lambda o: any("Document: Receipt" in x for x in o) and not any("Start:" in x for x in o))(app.pg.locator("fieldset.handoffs select").locator("option").all_inner_texts()))
+    check("and a start step sends nothing", (app.pick("received"), details(), app.pg.locator("fieldset.handoffs").count())[2] == 0)
+    d = app.doc()
+    check("the file matches the schema", valid(d))
+    app.pg.screenshot(path=str(SHOTS / "records-handoffs.png"))
+
+    # ---- a link to something that is not there is a problem, once the other processes are known
+    app.pick("done")
+    details()
+    app.pg.locator("fieldset.handoffs").get_by_role("button", name=re.compile("^Remove the hand-off to Payments . Receipt")).click()
+    app.pg.wait_for_timeout(200)
+    check("a hand-off can be removed", len(app.step(app.doc(), "done")["handoffs"]) == 1)
+    d = app.doc()
+    d["nodes"] = [dict(n, **({"handoffs": [{"id": "h9", "process": "ghost", "step": "begin"}]} if n["id"] == "done" else {})) for n in d["nodes"]]
+    app.tab("JSON")
+    app.pg.get_by_role("button", name=re.compile("^Edit")).click()
+    app.pg.locator(".json-edit").fill(json.dumps(d))
+    app.pg.get_by_role("button", name=re.compile("^Apply")).click()
+    app.pg.wait_for_timeout(500)
+    app.tab("Problems")
+    app.pg.wait_for_timeout(300)
+    txt = app.pg.locator("#panel-body").inner_text()
+    check("a hand-off to a process that is not in the workspace is reported", "ghost" in txt and "not in the workspace" in txt, txt[:300])
+
+    app.settle()
+    saved = app.stored_doc("invoice-approval.raci.json")
+    check("everything was saved by itself, and matches the schema", saved is not None and valid(saved))
+    app.reload()
+    d2 = app.doc()
+    check("a reload keeps the documents, links and hand-offs", app.step(d2, doc_id).get("attachments") and app.step(d2, "done").get("handoffs"), (d2["id"], app.step(d2, doc_id).get("attachments"), app.step(d2, "done").get("handoffs")))
+    check("no console errors", not app.errors, app.errors[:3])
+
+
+@section
+def roleviews(app):
+    """The Records tab, and looking at a process as one role or one person: on the diagram, in the RACI and in the records."""
+    WS = '{"schemaVersion":1,"kind":"workspace","id":"acme","name":"Acme","roles":[{"id":"clerk","name":"AP Clerk"},{"id":"mgr","name":"Manager"},{"id":"counsel","name":"Counsel"}],"people":[{"id":"ana","name":"Ana Costa","icon":"🦊","roles":["clerk","mgr"]},{"id":"bo","name":"Bo Lin","roles":["counsel"]}]}'
+    app.open()
+    app.pg.evaluate(PUT_STORED, ["workspace.raci-workspace.json", WS])
+    app.reload()
+    rec = lambda: app.pg.locator(".records")
+
+    # ---- an empty Records tab
+    app.tab("Records")
+    check("the Records tab says there is nothing yet and offers to add a document", "No records yet" in rec().inner_text() and rec().get_by_role("button", name=re.compile("Add a document")).count() == 1, rec().inner_text()[:200])
+    rec().get_by_role("button", name=re.compile("Add a document")).click()
+    app.pg.wait_for_timeout(300)
+    check("which adds a document step", app.pg.locator(".step.document").count() == 1)
+    app.pg.locator("#f-label").fill("Travel policy")
+    app.key("Escape")
+    doc_id = next(n["id"] for n in app.doc()["nodes"] if n["label"] == "Travel policy")
+
+    # fill it in: where it is kept, who is responsible, who can edit, who can read
+    app.pick(doc_id)
+    app.tab("Details")
+    app.pg.get_by_label("Add a web address or path", exact=True).fill("https://contoso.sharepoint.com/sites/hr/travel-policy.docx")
+    app.pg.get_by_role("button", name="Add this address").click()
+    app.pg.get_by_label("Add a web address or path", exact=True).fill("\\\\fileserver\\hr\\travel-policy.pdf")
+    app.pg.get_by_role("button", name="Add this address").click()
+    app.pg.get_by_role("button", name="AP Clerk R").click() if app.pg.get_by_role("button", name="AP Clerk R").count() else app.pg.locator('button[aria-label="AP Clerk Responsible"]').click()
+    app.pg.locator('button[aria-label="Manager Accountable"]').click()
+    acc = app.pg.locator("fieldset.access")
+    acc.get_by_role("button", name="AP Clerk can edit").click()
+    acc.get_by_role("button", name="Counsel can only read").click()
+    acc.get_by_role("button", name="Manager can only read").click()
+    app.pg.wait_for_timeout(250)
+
+    app.tab("Records")
+    row = app.pg.locator(".records-table tbody tr").first
+    txt = row.inner_text()
+    check("the document is listed", app.pg.locator(".records-table tbody tr").count() == 1 and "Travel policy" in txt, txt)
+    check("with its Responsible role, from the RACI", "AP Clerk" in row.locator("td").nth(0).inner_text(), row.locator("td").nth(0).inner_text())
+    check("and the people who fill that role, as pictures", row.locator("td").nth(0).locator(".avatar").count() == 1 and row.locator("td").nth(0).locator(".avatar").first.get_attribute("aria-label") == "Ana Costa")
+    check("where it is kept: the platform, and the link", "sharepoint" in row.locator("td").nth(1).inner_text().lower() and row.locator("td").nth(1).locator("a").count() == 1, row.locator("td").nth(1).inner_text())
+    check("a path is shown as text to copy, not as a link", "network share" in row.locator("td").nth(1).inner_text().lower() and row.locator("td").nth(1).locator("button.link").count() == 1)
+    check("who can edit", "AP Clerk" in row.locator("td").nth(2).inner_text())
+    check("who can only read", "Counsel" in row.locator("td").nth(3).inner_text() and "Manager" in row.locator("td").nth(3).inner_text(), row.locator("td").nth(3).inner_text())
+    app.pg.screenshot(path=str(SHOTS / "records-tab.png"))
+
+    # links on other steps
+    app.pick("check")
+    app.tab("Details")
+    app.pg.get_by_label("Add a web address or path", exact=True).fill("https://example.com/handbook")
+    app.pg.get_by_role("button", name="Add this address").click()
+    app.tab("Records")
+    check("links on other steps are left out until asked for", app.pg.locator(".records-table tbody tr").count() == 1)
+    app.pg.get_by_label("Include links on other steps").check()
+    check("then they are listed with the step they belong to", app.pg.locator(".records-table tbody tr").count() == 2 and "on Check invoice" in rec().inner_text(), rec().inner_text()[:200])
+    app.pg.get_by_label("Include links on other steps").uncheck()
+
+    # search and CSV
+    app.pg.get_by_label("Find a record, place or person").fill("sharepoint")
+    check("searching finds a record by where it is kept", app.pg.locator(".records-table tbody tr").count() == 1)
+    app.pg.get_by_label("Find a record, place or person").fill("zzz")
+    check("and says when nothing matches", "No record matches" in rec().inner_text())
+    app.pg.get_by_label("Find a record, place or person").fill("")
+    with app.pg.expect_download() as dl:
+        rec().get_by_role("button", name=re.compile("CSV")).click()
+    csv_text = Path(dl.value.path()).read_text()
+    check("the register downloads as a CSV with a header and the record", dl.value.suggested_filename.endswith("-records.csv") and csv_text.splitlines()[0].startswith("Record,Kind,Step,Responsible") and "Travel policy" in csv_text, csv_text[:200])
+    check("the CSV names the platform and the people", "SharePoint; Network share" in csv_text and "Ana Costa" in csv_text, csv_text)
+
+    # ---- look at it as one role
+    app.pg.screenshot(path=str(SHOTS / "roleviews-everyone.png"))
+    viewas = app.pg.locator("select[aria-label='View as']").first
+    opts = viewas.locator("option").all_inner_texts()
+    check("View as offers everyone, the roles of this process and the people who fill them", opts[0] == "Everyone" and "AP Clerk" in opts and "Ana Costa" in opts and "Bo Lin" in opts, opts)
+    viewas.select_option(label="Counsel")
+    app.pg.wait_for_timeout(300)
+    rows = app.pg.locator(".records-table tbody tr")
+    check("as Counsel, the records are the ones Counsel can read", rows.count() == 1 and "Can read" in rows.first.inner_text(), rows.first.inner_text())
+    check("and the diagram dims the steps Counsel has no part in", app.pg.locator(".step.dim").count() >= 5 and app.node("terms").locator(".step.dim").count() == 0, app.pg.locator(".step.dim").count())
+    check("the document Counsel may read stays lit and says so", app.node(doc_id).locator(".step.dim").count() == 0 and "read" in app.node(doc_id).locator(".step-letters").inner_text(), app.node(doc_id).inner_text())
+    check("a chip says who is being shown", "Showing Counsel" in app.pg.locator(".focus-chip").inner_text())
+    app.tab("RACI")
+    mrows = app.pg.locator(".matrix tbody tr").count()
+    check("the RACI shows only the steps Counsel takes part in", 1 <= mrows <= 2 and "Review terms" in app.pg.locator(".matrix tbody").inner_text(), app.pg.locator(".matrix tbody").inner_text())
+    app.pg.get_by_label("Every step").check()
+    check("with a way to see every step again", app.pg.locator(".matrix tbody tr").count() >= 4, app.pg.locator(".matrix tbody tr").count())
+    app.pg.get_by_label("Every step").uncheck()
+
+    # ---- as a person: everything the roles they fill take part in
+    app.pg.locator("select[aria-label='View as']").first.select_option(label="Ana Costa")
+    app.pg.wait_for_timeout(300)
+    check("as Ana, who is a clerk and a manager, the RACI shows the steps of both", app.pg.locator(".matrix tbody tr").count() >= 4, app.pg.locator(".matrix tbody tr").count())
+    check("and the chip names her", "Showing Ana Costa" in app.pg.locator(".focus-chip").inner_text())
+    app.tab("Records")
+    check("her records include the one she is responsible for and may edit", "Responsible" in app.pg.locator(".records-table tbody").inner_text() and "Can edit" in app.pg.locator(".records-table tbody").inner_text(), app.pg.locator(".records-table tbody").inner_text())
+
+    # ---- a person with no part in this process
+    app.pg.locator("select[aria-label='View as']").first.select_option(label="Bo Lin")
+    app.pg.wait_for_timeout(200)
+    app.pg.locator("select[aria-label='View as']").first.select_option(value="")
+    app.pg.wait_for_timeout(200)
+    check("choosing Everyone brings everything back", app.pg.locator(".step.dim").count() == 0 and app.pg.locator(".focus-chip").count() == 0)
+
+    # ---- clicking a role in the RACI header does the same
+    app.tab("RACI")
+    app.pg.locator(".matrix .role-head", has_text="Manager").click()
+    app.pg.wait_for_timeout(250)
+    check("a role in the RACI header looks through that role", app.pg.locator(".step.dim").count() >= 1 and "Showing Manager" in app.pg.locator(".focus-chip").inner_text(), app.pg.locator(".focus-chip").all_inner_texts())
+    app.pg.locator(".focus-chip").get_by_role("button", name="Show everyone").click()
+    app.pg.wait_for_timeout(250)
+    check("the chip's close button shows everyone again", app.pg.locator(".step.dim").count() == 0)
+    check("no console errors", not app.errors, app.errors[:3])
+
+
+@section
 def a11y(app):
     """Screen readers and keyboards: every control has a name, dialogs are labelled, focus is visible, text is readable."""
     app.open()

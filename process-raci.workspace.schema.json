@@ -2,50 +2,170 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:process-raci-studio:workspace:1",
   "title": "Process-RACI Studio workspace file",
-  "description": "What every process in one folder, repository or browser store shares: the roles, and the people who fill them. Stored as workspace.raci-workspace.json at the root.",
-  "$comment": "The application must also check what this schema does not: ids are unique within roles and within people, and every role a person fills exists. A process role is matched to a workspace role by id, then by name.",
+  "description": "What every process in one folder, repository or browser store shares: the roles, the people who fill them, and the groups that organise the processes. Stored as workspace.raci-workspace.json at the root.",
+  "$comment": "The application must also check what this schema does not: ids are unique within roles, people and groups, every role a person fills exists, every group's parent exists and groups do not sit inside themselves. A process role is matched to a workspace role by id, then by name.",
   "type": "object",
-  "required": ["schemaVersion", "kind", "id", "roles", "people"],
+  "required": [
+    "schemaVersion",
+    "kind",
+    "id",
+    "roles",
+    "people"
+  ],
   "additionalProperties": false,
   "properties": {
-    "$schema": { "type": "string" },
-    "schemaVersion": { "const": 1 },
-    "kind": { "const": "workspace" },
-    "id": { "$ref": "#/$defs/id" },
-    "name": { "type": "string" },
-    "roles": { "type": "array", "items": { "$ref": "#/$defs/role" } },
-    "people": { "type": "array", "items": { "$ref": "#/$defs/person" } },
-    "metadata": { "$ref": "#/$defs/metadata" }
+    "$schema": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "workspace"
+    },
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "name": {
+      "type": "string"
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/role"
+      }
+    },
+    "people": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/person"
+      }
+    },
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/group"
+      }
+    }
   },
   "$defs": {
-    "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$" },
-    "metadata": { "description": "Free-form custom fields.", "type": "object" },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+    },
+    "metadata": {
+      "description": "Free-form custom fields.",
+      "type": "object"
+    },
     "role": {
       "type": "object",
-      "required": ["id", "name"],
+      "required": [
+        "id",
+        "name"
+      ],
       "additionalProperties": false,
       "properties": {
-        "id": { "$ref": "#/$defs/id" },
-        "name": { "type": "string", "minLength": 1 },
-        "department": { "type": "string" },
-        "metadata": { "$ref": "#/$defs/metadata" }
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "department": {
+          "type": "string"
+        },
+        "metadata": {
+          "$ref": "#/$defs/metadata"
+        }
       }
     },
     "person": {
       "type": "object",
-      "required": ["id", "name", "roles"],
+      "required": [
+        "id",
+        "name",
+        "roles"
+      ],
       "additionalProperties": false,
       "properties": {
-        "id": { "$ref": "#/$defs/id" },
-        "name": { "type": "string", "minLength": 1 },
-        "title": { "type": "string" },
-        "email": { "type": "string" },
-        "phone": { "type": "string" },
-        "icon": { "type": "string", "description": "A few characters (an emoji), or a small picture as a data:image URL of at most 60000 characters.", "maxLength": 60000 },
-        "color": { "type": "string", "description": "Background colour of the icon, such as #3b82c4." },
-        "roles": { "type": "array", "items": { "$ref": "#/$defs/id" }, "uniqueItems": true },
-        "notes": { "type": "string" },
-        "metadata": { "$ref": "#/$defs/metadata" }
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string",
+          "description": "A few characters (an emoji), or a small picture as a data:image URL of at most 60000 characters.",
+          "maxLength": 60000
+        },
+        "color": {
+          "type": "string",
+          "description": "Background colour of the icon, such as #3b82c4."
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "notes": {
+          "type": "string"
+        },
+        "metadata": {
+          "$ref": "#/$defs/metadata"
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "processes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parent": {
+          "$ref": "#/$defs/id",
+          "description": "The group this one sits inside. Omit for a top-level group."
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "description": "Process ids (the id inside each .raci.json file, not the file name). A process belongs to one group."
+        },
+        "description": {
+          "type": "string"
+        },
+        "metadata": {
+          "$ref": "#/$defs/metadata"
+        }
       }
     }
   }

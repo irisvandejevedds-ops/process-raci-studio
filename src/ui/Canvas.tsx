@@ -6,8 +6,10 @@ import {
   type Connection, type Edge, type Node, type NodeChange, type NodeProps, type OnConnectEnd,
 } from '@xyflow/react'
 import { bandAt, sides } from '../layout'
-import { NODE_H, NODE_W, layout, lettersFor, needsRaci, type Letter, type Point, type ProcessFile, type Step } from '../model'
+import { NODE_H, NODE_W, layout, needsRaci, type Letter, type Point, type ProcessFile, type Step } from '../model'
+import { takesPart } from '../views'
 import type { Settings } from '../settings'
+import { Icon } from './icons'
 
 export type Selection = { kind: 'step'; id: string } | { kind: 'link'; id: string } | null
 
@@ -32,7 +34,10 @@ export interface CanvasProps {
   group: string[]
   issues: Map<string, string[]>
   roleNames: Map<string, string>
-  focusRole?: string
+  /** names of the other processes, by id, for process steps that stand for one */
+  processNames?: Map<string, string>
+  /** Highlight what these roles take part in and dim the rest. Empty means they take part in nothing here. */
+  focusRoles?: string[]
   settings: Pick<Settings, 'edgeStyle' | 'snap' | 'minimap' | 'nodeDetail'>
   wide: boolean
   onSelect(sel: Selection): void
@@ -65,13 +70,19 @@ interface StepData extends Record<string, unknown> {
   dim: boolean
   issue?: string
   letters?: string
+  /** What the role in view may do with this document */
+  access?: 'editors' | 'readers'
   detail?: string
   tip: string
+  /** how many links and files, and hand-offs to other processes, the step carries */
+  clips: number
+  hands: number
 }
 
 const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
   const actions = useContext(Actions)
   const diamond = data.kind === 'decision'
+  const doc = data.kind === 'document'
   return (
     <div className={`step ${data.kind.startsWith('x-') ? 'custom' : data.kind}${data.active ? ' active' : ''}${data.grouped ? ' grouped' : ''}${data.issue ? ' warn' : ''}${data.dim ? ' dim' : ''}`} title={data.tip}>
       {diamond && (
@@ -79,10 +90,26 @@ const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
           <polygon points="68,1.5 134.5,29 68,56.5 1.5,29" />
         </svg>
       )}
+      {doc && (
+        <svg className="shape" viewBox="0 0 136 58" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M1.5 1.5H134.5V48C112 40 90 40 68 48S24 56 1.5 48Z" />
+        </svg>
+      )}
       {SIDES.map(([id, position]) => <Handle key={id} id={id} type="source" position={position} />)}
       <span className="step-label">{data.label || 'Untitled step'}</span>
       {data.detail && <span className="step-detail">{data.detail}</span>}
-      {data.letters && <span className="step-letters" aria-hidden="true">{[...data.letters].map((l, i) => <i key={i} className={`badge ${l}`}>{l}</i>)}</span>}
+      {(data.letters || data.access) && (
+        <span className="step-letters" aria-hidden="true">
+          {[...(data.letters ?? '')].map((l, i) => <i key={i} className={`badge ${l}`}>{l}</i>)}
+          {data.access && <i className="badge access">{data.access === 'editors' ? 'edit' : 'read'}</i>}
+        </span>
+      )}
+      {(data.clips > 0 || data.hands > 0) && (
+        <span className="step-marks" aria-hidden="true">
+          {data.clips > 0 && <span title={`${data.clips} ${data.clips === 1 ? 'link or file' : 'links and files'}`}><Icon name="link" size={11} />{data.clips}</span>}
+          {data.hands > 0 && <span title={`${data.hands} ${data.hands === 1 ? 'hand-off' : 'hand-offs'} to other processes`}><Icon name="external" size={11} />{data.hands}</span>}
+        </span>
+      )}
       {data.issue && <span className="flag" aria-hidden="true">!</span>}
       {data.active && data.kind !== 'end' && (
         <button className="step-add nodrag nopan" aria-label="Add a step after this one" title="Add a step after this one" onClick={(e) => (e.stopPropagation(), actions.add(data.id))}>+</button>
@@ -106,14 +133,16 @@ const nodeTypes = { step: StepNode, lane: LaneNode }
 const NAMES: Record<Letter, string> = { R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' }
 const ORDER: Letter[] = ['R', 'A', 'C', 'I']
 
+const TYPE_NAMES: Record<string, string> = { task: 'task', decision: 'decision', start: 'start', end: 'end', document: 'document', process: 'process' }
+
 function describe(step: Step, roles: Map<string, string>): { detail?: string; tip: string } {
   const parts = ORDER.map((l) => ({ l, names: (step.raci?.[l] ?? []).map((r) => roles.get(r) ?? r) })).filter((p) => p.names.length)
-  const tip = [`${step.label || 'Untitled step'} (${step.type})`, ...parts.map((p) => `${NAMES[p.l]}: ${p.names.join(', ')}`)].join('\n')
+  const tip = [`${step.label || 'Untitled step'} (${TYPE_NAMES[step.type] ?? step.type})`, ...parts.map((p) => `${NAMES[p.l]}: ${p.names.join(', ')}`)].join('\n')
   return { tip, detail: parts.length ? parts.map((p) => `${p.l} ${p.names.join(', ')}`).join('  ') : undefined }
 }
 
 function flowGraph(props: CanvasProps, dropLane: number | undefined) {
-  const { file, selection, issues, roleNames, focusRole, settings } = props
+  const { file, selection, issues, roleNames, processNames, focusRoles, settings } = props
   const L = layout(file)
   const together = props.group.length >= 2
   const selectedStep = selection?.kind === 'step' && !together ? selection.id : undefined
@@ -131,7 +160,7 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
     style: { pointerEvents: 'none' },
   }))
   const steps: Node[] = file.nodes.map((s) => {
-    const mine = focusRole ? lettersFor(s, focusRole) : []
+    const mine = focusRoles ? takesPart(s, focusRoles) : undefined
     const { detail, tip } = describe(s, roleNames)
     const data: StepData = {
       id: s.id,
@@ -139,11 +168,14 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
       kind: s.type,
       active: s.id === selectedStep,
       grouped: together && props.group.includes(s.id),
-      dim: !!focusRole && !mine.length,
+      dim: !!focusRoles && !mine,
       issue: issues.get(s.id)?.join('. '),
-      letters: mine.length ? mine.join('') : undefined,
-      detail: settings.nodeDetail === 'none' || !needsRaci(s) && !s.raci ? undefined : settings.nodeDetail === 'responsible' ? (s.raci?.R?.length ? `R ${s.raci.R.map((r) => roleNames.get(r) ?? r).join(', ')}` : undefined) : detail,
+      letters: mine?.letters.length ? mine.letters.join('') : undefined,
+      access: mine?.access,
+      detail: s.type === 'process' && s.subprocess?.process ? `↳ ${processNames?.get(s.subprocess.process) ?? s.subprocess.process}` : settings.nodeDetail === 'none' || !needsRaci(s) && !s.raci ? undefined : settings.nodeDetail === 'responsible' ? (s.raci?.R?.length ? `R ${s.raci.R.map((r) => roleNames.get(r) ?? r).join(', ')}` : undefined) : detail,
       tip,
+      clips: s.attachments?.length ?? 0,
+      hands: s.handoffs?.length ?? 0,
     }
     return {
       id: s.id,
@@ -177,7 +209,7 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
   return { L, nodes: [...lanes, ...steps], edges }
 }
 
-const MINIMAP_COLOR: Record<string, string> = { start: '#2f9e6a', end: '#8a6d3b', decision: '#c58b1a', task: '#6b8caf' }
+const MINIMAP_COLOR: Record<string, string> = { start: '#2f9e6a', end: '#8a6d3b', decision: '#c58b1a', task: '#6b8caf', document: '#8a6bb0', process: '#2f8f8f' }
 
 export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, ref) {
   const { file, docKey, wide, settings } = props
@@ -188,7 +220,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
   const graph = useMemo(
     () => flowGraph(props, dropLane),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [file, props.selection, props.group, props.issues, props.roleNames, props.focusRole, settings.edgeStyle, settings.nodeDetail, dropLane],
+    [file, props.selection, props.group, props.issues, props.roleNames, props.processNames, props.focusRoles, settings.edgeStyle, settings.nodeDetail, dropLane],
   )
   const [nodes, setNodes, onNodesChange] = useNodesState(graph.nodes)
   useEffect(() => {
