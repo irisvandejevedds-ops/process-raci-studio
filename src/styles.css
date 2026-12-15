@@ -588,7 +588,7 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .review-meta dd { margin: 0; overflow-wrap: anywhere; }
 
 /* ---- document blocks and steps that open another process ---- */
-.step.document { border-color: var(--accent); background: var(--accent-soft); border-radius: 4px 16px 4px 4px; }
+.step-label svg { vertical-align: -2px; opacity: 0.7; }
 .step-opens { position: absolute; z-index: 2; bottom: -9px; left: 6px; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 0; background: var(--ink); color: var(--surface); box-shadow: 0 0 0 2px var(--canvas); cursor: pointer; }
 .step-opens:disabled { opacity: 0.35; cursor: default; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }

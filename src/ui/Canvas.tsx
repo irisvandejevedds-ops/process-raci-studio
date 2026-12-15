@@ -94,7 +94,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
         </svg>
       )}
       {SIDES.map(([id, position]) => <Handle key={id} id={id} type="source" position={position} />)}
-      <span className="step-label">{data.label || 'Untitled step'}</span>
+      <span className="step-label">{data.kind === 'document' && <Icon name="doc" size={14} />} {data.label || 'Untitled step'}</span>
       {data.detail && <span className="step-detail">{data.detail}</span>}
       {data.letters && <span className="step-letters" aria-hidden="true">{[...data.letters].map((l, i) => <i key={i} className={`badge ${l}`}>{l}</i>)}</span>}
       {data.issue && <span className="flag" aria-hidden="true">!</span>}
