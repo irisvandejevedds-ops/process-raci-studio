@@ -19,6 +19,8 @@ export interface Comment {
   text: string
   /** the author of the process has dealt with it */
   resolved?: boolean
+  /** on a step: the comment is about its RACI, or about its document record, not the step as a whole */
+  about?: 'raci' | 'record'
 }
 
 /** What is kept about a document block: who looks after it, who may read and edit it, and where it lives. Roles are role ids. The description is the step's own description. */

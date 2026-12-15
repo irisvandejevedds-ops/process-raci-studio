@@ -1,6 +1,9 @@
 // Record management: the register of every document block, and the pieces the step editor uses for one.
 import { recordsCsv, safeLink, type RecordRow } from '../records'
+import { lettersFor } from '../model'
+import type { ProcessFile } from '../types'
 import { Icon } from './icons'
+import { LETTER_ORDER } from './Matrix'
 
 /** Pick any number of roles: each is a button that is pressed when chosen. */
 export function RoleChips({ label, roles, value, onChange }: { label: string; roles: { id: string; name: string }[]; value: string[]; onChange(next: string[]): void }) {
@@ -25,14 +28,15 @@ export function LinkText({ url }: { url: string }) {
   return href ? <a href={href} target="_blank" rel="noopener noreferrer">{url.replace(/^https?:\/\//, '')}</a> : <span>{url}</span>
 }
 
-export function RecordsTable({ rows, onOpen }: { rows: RecordRow[]; onOpen?(row: RecordRow): void }) {
+export function RecordsTable({ rows, onOpen, picked, counts }: { rows: RecordRow[]; onOpen?(row: RecordRow): void; picked?: { process: string; step: string }; counts?: Map<string, number> }) {
   return (
+    <div className="table-scroll">
     <table className="records">
       <thead><tr><th>Document</th><th>Process</th><th>Responsible</th><th>Readers</th><th>Editors</th><th>Description</th><th>Link</th></tr></thead>
       <tbody>
         {rows.map((r) => (
-          <tr key={`${r.process}:${r.step}`}>
-            <td className="doc-name">{onOpen ? <button className="link" onClick={() => onOpen(r)}>{r.name}</button> : r.name}</td>
+          <tr key={`${r.process}:${r.step}`} className={picked && picked.process === r.process && picked.step === r.step ? 'picked' : undefined}>
+            <td className="doc-name">{onOpen ? <button className="link" onClick={() => onOpen(r)}>{r.name}</button> : r.name}{!!counts?.get(`${r.process}:${r.step}`) && <i className="count bad" title="Open comments on this record">{counts.get(`${r.process}:${r.step}`)}</i>}</td>
             <td>{r.processName}</td>
             <td>{r.responsible.join(', ') || <span className="muted">no one</span>}</td>
             <td>{r.readers.join(', ')}</td>
@@ -43,6 +47,7 @@ export function RecordsTable({ rows, onOpen }: { rows: RecordRow[]; onOpen?(row:
         ))}
       </tbody>
     </table>
+    </div>
   )
 }
 
@@ -62,6 +67,27 @@ export function RecordsPanel({ rows, loading, onOpen }: { rows: RecordRow[]; loa
       <div className="row-actions">
         <button className="btn small" disabled={!rows.length} onClick={save}><Icon name="download" size={14} /> Export as CSV</button>
       </div>
+    </div>
+  )
+}
+
+/** Who is Responsible, Accountable, Consulted and Informed on each step, read only. A click picks the step. */
+export function RaciTable({ file, picked, counts, onPick }: { file: ProcessFile; picked?: string; counts?: Map<string, number>; onPick(id: string): void }) {
+  const steps = file.nodes.filter((n) => n.type !== 'start' && n.type !== 'end' && n.type !== 'document')
+  if (!file.roles.length || !steps.length) return <p className="hint">This process has no roles or steps to show yet.</p>
+  return (
+    <div className="table-scroll">
+      <table className="records raci-table">
+        <thead><tr><th>Step</th>{file.roles.map((r) => <th key={r.id} className="role-col" title={r.name}>{r.name}</th>)}</tr></thead>
+        <tbody>
+          {steps.map((s) => (
+            <tr key={s.id} className={s.id === picked ? 'picked' : undefined} onClick={() => onPick(s.id)} tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') (e.preventDefault(), onPick(s.id)) }}>
+              <td className="doc-name">{s.label || s.id}{!!counts?.get(s.id) && <i className="count bad" title="Open comments on this RACI">{counts.get(s.id)}</i>}</td>
+              {file.roles.map((r) => <td key={r.id} className="letters-cell">{LETTER_ORDER.filter((l) => lettersFor(s, r.id).includes(l)).join(' ')}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }

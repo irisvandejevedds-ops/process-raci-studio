@@ -302,6 +302,14 @@
         },
         "resolved": {
           "type": "boolean"
+        },
+        "about": {
+          "type": "string",
+          "enum": [
+            "raci",
+            "record"
+          ],
+          "description": "On a step: the comment is about its RACI or its document record."
         }
       }
     }

@@ -588,7 +588,7 @@ export function shapeProblems(data: unknown): string[] {
     if (v === undefined) return
     if (!Array.isArray(v)) return void out.push(`${what} comments must be a list`)
     for (const c of v) {
-      if (!isObj(c) || typeof c.id !== 'string' || typeof c.text !== 'string' || typeof c.author !== 'string' || typeof c.at !== 'string' || (c.resolved !== undefined && typeof c.resolved !== 'boolean')) {
+      if (!isObj(c) || typeof c.id !== 'string' || typeof c.text !== 'string' || typeof c.author !== 'string' || typeof c.at !== 'string' || (c.resolved !== undefined && typeof c.resolved !== 'boolean') || (c.about !== undefined && c.about !== 'raci' && c.about !== 'record')) {
         return void out.push(`${what} has a comment that needs an id, author, at, and text`)
       }
     }

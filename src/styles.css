@@ -572,23 +572,19 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .review-app .spacer { flex: 1; }
 .review-title { font-size: 1.05rem; }
 .review-note { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; padding: 8px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--line-soft); }
-.review-main { flex: 1; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); min-height: 0; }
-.review-canvas { position: relative; min-height: 0; min-width: 0; height: 100%; }
+.review-main { flex: 1; position: relative; display: flex; min-height: 0; min-width: 0; }
+.review-canvas { position: relative; min-height: 0; min-width: 0; flex: 1; }
 .review-canvas > div { height: 100%; }
-.review-panel { overflow: auto; border-left: 1px solid var(--line); background: var(--surface); width: auto !important; }
 .review-panel .panel-body { padding: 12px; display: grid; gap: 12px; align-content: start; }
 .review-raci { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .review-app .step-add { display: none; }
 /* the dots must stay in the layout or the links cannot find where to start; they are only made invisible */
 .review-app .react-flow__handle { opacity: 0; pointer-events: none; }
-@media (min-width: 861px) { .review-main.with-nav { grid-template-columns: 230px minmax(0, 1fr) 380px; } }
-.review-nav { overflow: auto; background: var(--surface); border-right: 1px solid var(--line); padding: 8px 0; display: flex; flex-direction: column; }
+.review-nav { display: flex; flex-direction: column; padding: 4px 0; }
 .nav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; padding: 7px 10px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 0.92rem; cursor: pointer; border-left: 3px solid transparent; }
 .nav-item:hover { background: var(--accent-soft); }
 .nav-item.current { background: var(--accent-soft); border-left-color: var(--accent); font-weight: 650; }
 .review-current { font-weight: 600; }
-@media (max-width: 860px) { .review-nav { position: absolute; z-index: 20; top: 0; left: 0; bottom: 0; width: min(280px, 85%); box-shadow: 0 6px 24px rgba(0,0,0,.25); } }
-@media (max-width: 860px) { .review-main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 55fr) minmax(0, 45fr); } .review-panel { border-left: 0; border-top: 1px solid var(--line); } }
 .review-meta { margin: 0; display: grid; gap: 2px; font-size: 0.9rem; }
 .review-meta div { display: flex; gap: 8px; }
 .review-meta dt { color: var(--muted); min-width: 70px; }
@@ -615,3 +611,35 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .seg button[aria-pressed='true'] { background: var(--accent); color: #fff; }
 .comment.picked { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); background: var(--accent-soft); }
 .comment .link { font-size: 0.85rem; }
+
+/* side panels: hide, show from a labelled tab, drag to resize */
+.dock { display: flex; flex-direction: column; min-height: 0; background: var(--surface); position: relative; flex: none; }
+.dock.left.open { border-right: 1px solid var(--line); }
+.dock.right.open { border-left: 1px solid var(--line); }
+.dock.overlay { position: absolute; top: 0; bottom: 0; z-index: 30; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28); }
+.dock.overlay.left { left: 0; }
+.dock.overlay.right { right: 0; }
+.dock-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2); }
+.dock-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: inherit; font-size: 0.85rem; cursor: pointer; }
+.dock-toggle:hover, .dock-rail:hover { background: var(--accent-soft); }
+.dock-body { flex: 1; min-height: 0; overflow: auto; }
+.dock-pad { padding: 12px; display: grid; gap: 12px; align-content: start; }
+.dock-resizer { position: absolute; top: 0; bottom: 0; width: 9px; z-index: 5; cursor: col-resize; touch-action: none; }
+.dock.left .dock-resizer { right: -5px; }
+.dock.right .dock-resizer { left: -5px; }
+.dock-resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; background: transparent; transition: background 0.12s; }
+.dock-resizer:hover::after, .dock-resizer:focus-visible::after { background: var(--accent); }
+.dock.closed { width: 34px; border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
+.dock-rail { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 10px 0; border: 0; background: var(--surface-2); color: var(--ink); font: inherit; cursor: pointer; }
+.dock-rail-title { writing-mode: vertical-rl; font-weight: 600; font-size: 0.85rem; }
+.dock-arrow { font-size: 1.1rem; line-height: 1; }
+.dock-tabs { display: flex; border-bottom: 1px solid var(--line); background: var(--surface); position: sticky; top: 0; z-index: 2; }
+.dock-tabs button { flex: 1; padding: 8px 6px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.dock-tabs button[aria-selected='true'] { color: var(--ink); border-bottom-color: var(--accent); }
+.table-scroll { overflow-x: auto; max-width: 100%; }
+.records tr.picked td { background: var(--accent-soft); }
+.records tbody tr[tabindex] { cursor: pointer; }
+.records .letters-cell { text-align: center; white-space: nowrap; font-weight: 650; }
+.records .role-col { white-space: normal; min-width: 64px; text-align: center; }
+.records .count { margin-left: 6px; }
+.about-tag { padding: 0 6px; border-radius: 8px; background: var(--accent-soft); color: var(--ink); font-size: 0.72rem; font-weight: 650; }

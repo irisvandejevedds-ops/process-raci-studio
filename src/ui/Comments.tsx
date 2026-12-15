@@ -36,6 +36,7 @@ function CommentRow(props: { c: Comment; reviewer?: boolean; onResolve(r: boolea
       <div className="comment-head">
         <b>{c.author || 'Someone'}</b>
         <span className="muted">{when(c.at)}</span>
+        {c.about && <span className="about-tag">{c.about === 'raci' ? 'RACI' : 'Record'}</span>}
         <span className="spacer" />
         {!props.reviewer && <button className="link" onClick={() => props.onResolve(!c.resolved)}>{c.resolved ? 'Reopen' : 'Resolve'}</button>}
         <button className="icon-btn small danger" aria-label="Delete this comment" title="Delete this comment" onClick={props.onDelete}><Icon name="close" size={14} /></button>
@@ -46,7 +47,7 @@ function CommentRow(props: { c: Comment; reviewer?: boolean; onResolve(r: boolea
 }
 
 /** The comments on one step, link or the whole process, with a box to add one. */
-export function CommentThread(props: { file: ProcessFile; target: Target; list: Comment[]; onEdit: Edit; heading?: string; reviewer?: boolean }) {
+export function CommentThread(props: { file: ProcessFile; target: Target; list: Comment[]; onEdit: Edit; heading?: string; reviewer?: boolean; about?: 'raci' | 'record' }) {
   const { target, list } = props
   const author = useAuthor()
   const [text, setText] = useState('')
@@ -55,7 +56,7 @@ export function CommentThread(props: { file: ProcessFile; target: Target; list: 
     if (!text.trim()) return
     const who = await author()
     if (!who) return
-    const c = makeComment(who, text)
+    const c = { ...makeComment(who, text), ...(props.about ? { about: props.about } : {}) }
     props.onEdit((f) => addComment(f, target, c))
     setText('')
   }
