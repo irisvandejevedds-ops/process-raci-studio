@@ -74,6 +74,8 @@ The file is generated from the code. After changing the code run `npm run build:
 
 **Make it yours**
 - Light, dark or follow the device; six accent colours; comfortable or compact spacing; larger text.
+- **Corners:** sharp (the default), slightly rounded or rounded, for every card, chip, button and shape.
+- **Colours:** five colour sets (Studio, Paper, Slate, Forest, High contrast), and a *Customise colours* section with a picker and hex field for every colour (page, text, accent, lines, diagram, the R A C I letters, status), kept separately for light and dark. It warns when text would be hard to read. *Reset colours* goes back to the Studio set.
 - What a step shows (name only, plus Responsible, or the full RACI letters), link style, mini-map, snap, matrix column order, autosave on or off, ask for a commit message or not, show or hide non-process files in the file list.
 - Panels can be hidden (`B`, `M`) and the side panel resized.
 - Works on a phone: the file list becomes a drawer, the side panel a sheet, and the toolbar's extras move into the More menu.
@@ -146,6 +148,7 @@ If the browser blocks storage entirely (some embedded views do), the app still w
 | --- | --- |
 | `src/types.ts`, `src/model.ts` | The file's types and every edit as a pure function. |
 | `src/validate.ts` | Reference checks and the Problems rules. |
+| `src/theme.ts` | Colour sets, corner radii, contrast maths; turns the settings into CSS custom properties. |
 | `src/workspace.ts` | The workspace file: shared roles and people, as pure functions like `model.ts`. |
 | `src/layout.ts` | Auto-layout of steps inside lanes. |
 | `src/history.ts` | Undo and redo. |

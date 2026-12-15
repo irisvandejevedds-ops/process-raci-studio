@@ -7,6 +7,7 @@ import { TEMPLATES } from '../templates'
 import { RULES, ruleOn } from '../validate'
 import { Icon } from './icons'
 import { Dialog } from './kit'
+import { ColorEditor, LookRows } from './ThemeEditor'
 
 // ---- small controls ----
 
@@ -32,7 +33,7 @@ export function Switch(props: { checked: boolean; onChange(v: boolean): void; la
   )
 }
 
-const Row = (props: { label: string; children: ReactNode }) => (
+export const Row = (props: { label: string; children: ReactNode }) => (
   <div className="setting"><span className="setting-label">{props.label}</span>{props.children}</div>
 )
 
@@ -56,6 +57,8 @@ export function SettingsDialog(props: { settings: Settings; onChange(patch: Part
             ))}
           </div>
         </Row>
+        <LookRows s={s} set={set} />
+        <ColorEditor s={s} set={set} />
         <Row label="Spacing"><Seg label="Spacing" value={s.density} onChange={(density) => set({ density })} options={[['comfortable', 'Comfortable'], ['compact', 'Compact']]} /></Row>
         <Row label="Text size"><Seg label="Text size" value={s.textSize} onChange={(textSize) => set({ textSize })} options={[['normal', 'Normal'], ['large', 'Large']]} /></Row>
 

@@ -1468,6 +1468,82 @@ def accessibility_problems(app):
 
 
 @section
+def look(app):
+    """Corners and colours: sharp by default, the other corner settings, colour sets, hand-picked colours, per mode, persistence, reset."""
+    app.open()
+    root = lambda prop: app.pg.evaluate(f"getComputedStyle(document.documentElement).getPropertyValue('{prop}').trim()")
+    radius = lambda sel: app.pg.evaluate(f"getComputedStyle(document.querySelector('{sel}')).borderRadius")
+    bg = lambda: app.pg.evaluate("getComputedStyle(document.body).backgroundColor")
+    check("corners are sharp by default", root("--radius") == "0px" or root("--radius") == "0", root("--radius"))
+    check("buttons are square", radius("header .btn") == "0px", radius("header .btn"))
+    check("so are the steps and the start and end shapes", radius(".step") == "0px" and radius(".step.start") == "0px" and radius(".step.end") == "0px", [radius(".step"), radius(".step.start")])
+    check("and the RACI letter chips", radius(".matrix .badge") == "0px", radius(".matrix .badge"))
+    app.menu("More", "^Settings")
+    pick = lambda group, name: app.dialog().get_by_role("radiogroup", name=group, exact=True).get_by_role("radio", name=name, exact=True).click()
+    pick("Corners", "Rounded")
+    app.pg.wait_for_timeout(200)
+    check("Rounded brings back the old corners", radius("header .btn") == "8px" and radius(".step.start") == "29px", [radius("header .btn"), radius(".step.start")])
+    pick("Corners", "Slightly rounded")
+    check("Slightly rounded is in between", radius("header .btn") == "4px", radius("header .btn"))
+    pick("Corners", "Sharp")
+    check("and Sharp goes back", radius("header .btn") == "0px")
+
+    light = bg()
+    pick("Colour set", "Paper")
+    app.pg.wait_for_timeout(200)
+    check("a colour set changes the page", bg() != light and bg() == "rgb(244, 239, 230)", bg())
+    check("and the accent", root("--accent") == "#9a4a1c", root("--accent"))
+    check("and the diagram colours follow", root("--canvas") == "#faf6ee", root("--canvas"))
+    app.pg.screenshot(path=str(SHOTS / "look-paper.png"))
+
+    app.dialog().locator("details.colors > summary").click()
+    app.pg.wait_for_timeout(150)
+    field = lambda label: app.dialog().get_by_label(label, exact=True)
+    app.dialog().get_by_label("Page background, hex value", exact=True).fill("#112233")
+    app.pg.wait_for_timeout(200)
+    check("typing a colour applies it at once", bg() == "rgb(17, 34, 51)", bg())
+    check("a changed colour can be reset on its own", app.dialog().get_by_role("button", name="Reset Page background", exact=True).is_enabled() and app.dialog().get_by_role("button", name="Reset Text", exact=True).is_disabled())
+    app.dialog().get_by_label("Text, hex value", exact=True).fill("#223344")
+    app.pg.wait_for_timeout(200)
+    check("unreadable text is flagged", "Hard to read" in app.dialog().inner_text(), app.dialog().inner_text()[-300:])
+    app.dialog().get_by_role("button", name="Reset Text", exact=True).click()
+    app.pg.wait_for_timeout(150)
+    check("the warning about cards goes when it is fixed", "Text on cards" not in app.dialog().inner_text(), app.dialog().inner_text()[-300:])
+    check("while dark text on the dark page you picked is still flagged", "Text on the page" in app.dialog().inner_text())
+    app.dialog().get_by_label("Accent: buttons, links, selection, hex value", exact=True).fill("#cc0000")
+    app.pg.wait_for_timeout(200)
+    check("a hand-picked accent wins over the colour set", root("--accent") == "#cc0000", root("--accent"))
+    check("and the text on it stays readable", root("--accent-ink") == "#ffffff", root("--accent-ink"))
+    app.dialog().get_by_label("Page background, hex value", exact=True).fill("nonsense")
+    app.pg.wait_for_timeout(150)
+    check("a value that is not a colour is not applied", bg() == "rgb(17, 34, 51)", bg())
+
+    pick("Theme", "Dark")
+    app.pg.wait_for_timeout(250)
+    check("light colours do not leak into dark", bg() != "rgb(17, 34, 51)" and root("--accent") != "#cc0000", [bg(), root("--accent")])
+    check("the dark set is the Paper dark set", bg() == "rgb(26, 22, 18)", bg())
+    app.dialog().get_by_role("radiogroup", name="Colours to edit").get_by_role("radio", name="Dark colours").click()
+    app.dialog().get_by_label("Diagram background, hex value", exact=True).fill("#101010")
+    app.pg.wait_for_timeout(200)
+    check("dark colours are edited on their own", root("--canvas") == "#101010", root("--canvas"))
+    app.dialog().get_by_role("button", name="Done").click()
+    app.settle(400)
+
+    app.reload()
+    check("colours survive a reload", root("--canvas") == "#101010" and bg() == "rgb(26, 22, 18)", [root("--canvas"), bg()])
+    app.menu("More", "^Settings")
+    pick("Theme", "Light")
+    app.pg.wait_for_timeout(250)
+    check("the light edits are still there", bg() == "rgb(17, 34, 51)" and root("--accent") == "#cc0000", [bg(), root("--accent")])
+    app.dialog().locator("details.colors > summary").click()
+    app.dialog().get_by_role("button", name="Reset colours to the Studio set", exact=True).click()
+    app.pg.wait_for_timeout(250)
+    check("Reset colours returns to the built-in look", bg() == light and root("--accent") == "#0b6e75" and root("--canvas") == "#f7f9fb", [bg(), root("--accent"), root("--canvas")])
+    check("and keeps the corners", root("--radius") in ("0px", "0"))
+    check("no console errors", not app.errors, app.errors[:2])
+
+
+@section
 def people(app):
     """People and shared roles: the workspace file, adding roles and people, icons, matching a process's roles, persistence."""
     WS = "workspace.raci-workspace.json"
