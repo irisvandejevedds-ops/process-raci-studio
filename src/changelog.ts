@@ -21,7 +21,9 @@ export interface ChangeLine {
   to?: string
 }
 
-export const lineText = (l: ChangeLine) => `${l.subject}: ${l.what}${l.from !== undefined || l.to !== undefined ? ` (${l.from ?? 'empty'} → ${l.to ?? 'empty'})` : ''}`
+/** What happened, without saying what it happened to: "label changed (Check → Check invoice)" */
+export const lineDetail = (l: ChangeLine) => `${l.what}${l.from !== undefined || l.to !== undefined ? ` (${l.from ?? 'empty'} → ${l.to ?? 'empty'})` : ''}`
+export const lineText = (l: ChangeLine) => `${l.subject}: ${lineDetail(l)}`
 
 const LETTER_WORD: Record<Letter, string> = { R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' }
 const FIELD_WORD: Record<string, string> = { label: 'name', type: 'type', lane: 'lane', description: 'description', sla: 'time limit', notes: 'notes', source: 'from', target: 'to', condition: 'condition', roles: 'roles', department: 'department', color: 'colour', name: 'name' }
@@ -159,4 +161,50 @@ export function buildLog(h: HistoryFile, doc: ProcessFile, ctx: VersionContext =
 export function diffAgainst(h: HistoryFile, doc: ProcessFile, ctx: VersionContext = {}, baseN?: number): { base: VersionEntry | undefined; diff: ProcessDiff } {
   const base = baseN === undefined ? previousVersion(h, doc, ctx) : h.versions.find((v) => v.n === baseN) ?? ctx.trunk?.versions.find((v) => v.n === baseN)
   return { base, diff: diffProcess(base?.doc, doc) }
+}
+
+// ---- notes, for an export ----
+
+/** A note from the change log, ready to be put where it belongs in an export: a comment on a Visio shape, for instance. */
+export interface ExportNote {
+  /** What it is about: a step, a link or a lane that is in the process now, or the page as a whole */
+  target: { kind: 'step' | 'link' | 'lane' | 'page'; id?: string }
+  /** v3, or v4 · WIP */
+  version: string
+  /** When the version was published (ISO 8601). Work in progress has no date. */
+  at?: string
+  /** What the line is about: "Check invoice", "Check invoice → Approve", "The process". A version's own note has none. */
+  subject?: string
+  /** What happened to it: "label changed (Check → Check invoice)". A version's own note says it was published. */
+  about: string
+  text: string
+}
+
+/**
+ * Every note of the history, oldest version first and the work in progress last, each with the place it belongs.
+ * A note on something that is not in the process any more (a step that was removed) goes on the page, with what it was about.
+ * Notes on a change that is no longer in the log are not returned, only counted.
+ */
+export function exportNotes(h: HistoryFile, doc: ProcessFile, ctx: VersionContext = {}): { notes: ExportNote[]; dropped: number } {
+  const there = {
+    step: new Set(doc.nodes.map((n) => n.id)),
+    link: new Set(doc.edges.map((e) => e.id)),
+    lane: new Set((doc.lanes ?? []).map((l) => l.id)),
+  }
+  const notes: ExportNote[] = []
+  let dropped = 0
+  for (const e of buildLog(h, doc, ctx).reverse()) {
+    const at = e.at ? { at: e.at } : {}
+    if (typeof e.scope === 'number' && e.note?.trim()) notes.push({ target: { kind: 'page' }, version: e.label, ...at, about: 'published', text: e.note.trim() })
+    for (const l of e.lines) {
+      const text = e.notes[l.key]?.trim()
+      if (!text) continue
+      const k = l.target.kind
+      const id = l.target.id
+      const onShape = (k === 'step' || k === 'link' || k === 'lane') && id !== undefined && there[k].has(id)
+      notes.push({ target: onShape ? { kind: k, id } : { kind: 'page' }, version: e.label, ...at, subject: l.subject, about: lineDetail(l), text })
+    }
+    dropped += e.orphans.filter(([, text]) => text.trim()).length
+  }
+  return { notes, dropped }
 }

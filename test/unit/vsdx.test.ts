@@ -5,7 +5,8 @@ import sample from '../../src/sample.raci.json'
 import { tidy, type ProcessFile } from '../../src/model'
 import { fromRaciCsv } from '../../src/codecs/csv'
 import { fromVsdx, toVsdx } from '../../src/codecs/vsdx'
-import { kid, kids, parseXml } from '../../src/codecs/xml'
+import { kid, kids, parseXml, type XNode } from '../../src/codecs/xml'
+import type { ExportNote } from '../../src/changelog'
 
 const base = (): ProcessFile => tidy(JSON.parse(JSON.stringify(sample)) as ProcessFile)
 
@@ -256,4 +257,208 @@ test('awkward text survives a trip through a drawing', () => {
   const m = back.nodes.find((n) => n.id === f.nodes[1].id)!
   assert.equal(m.label, 'Pay "A&B" <now> ’x’')
   assert.equal(m.notes, 'Line one Line <two> & more')
+})
+
+// ---- comments, documents, sub-processes and hyperlinks ----
+
+const partText = (bytes: Uint8Array, name: string) => new TextDecoder().decode(unzipSync(bytes)[name])
+const pageOf = (bytes: Uint8Array) => parseXml(partText(bytes, 'visio/pages/page1.xml')).children[0]
+const shapesOf = (page: XNode) => kid(page, 'Shapes')!.children
+/** A shape's Shape Data as label -> value */
+const dataOf = (shape: XNode) => {
+  const out: Record<string, string> = {}
+  for (const sec of kids(shape, 'Section')) {
+    if (sec.attrs.N !== 'Property') continue
+    for (const row of kids(sec, 'Row')) {
+      const c = Object.fromEntries(kids(row, 'Cell').map((x) => [x.attrs.N, x.attrs.V]))
+      out[c.Label] = c.Value
+    }
+  }
+  return out
+}
+const stepShape = (page: XNode, stepId: string) => shapesOf(page).find((x) => dataOf(x)['Step ID'] === stepId)!
+const roleNames = (p: ProcessFile, ids: string[] | undefined) => (ids ?? []).map((r) => p.roles.find((x) => x.id === r)!.name).sort()
+
+const NOTES: ExportNote[] = [
+  { target: { kind: 'page' }, version: 'v1', at: '2026-12-10T09:00:00.000Z', about: 'published', text: 'First version' },
+  { target: { kind: 'step', id: 'check' }, version: 'v2', at: '2026-12-11T09:30:15.000Z', subject: 'Check invoice', about: 'name changed (Check → Check invoice)', text: 'Matches the audit wording' },
+  { target: { kind: 'link', id: 'e2' }, version: 'v2', at: '2026-12-11T09:30:15.000Z', subject: 'Check invoice → Review terms', about: 'link added', text: 'Only above 10 000' },
+  { target: { kind: 'lane', id: 'legal' }, version: 'v2', at: '2026-12-11T09:30:15.000Z', subject: 'Counsel', about: 'lane added', text: 'Legal joined the process' },
+  { target: { kind: 'page' }, version: 'v2', at: '2026-12-11T09:30:15.000Z', subject: 'Post payment', about: 'task removed', text: 'Paid in the ERP now' },
+  { target: { kind: 'step', id: 'gone' }, version: 'v2', at: '2026-12-11T09:30:15.000Z', subject: 'Old step', about: 'task removed', text: 'A step that is not in the drawing' },
+  { target: { kind: 'step', id: 'terms' }, version: 'v3 · WIP', subject: 'Review terms', about: 'time limit changed (empty → 1 day)', text: 'To be confirmed & <agreed>' },
+]
+
+test('notes from the change log become comments on the shapes they are about, set up the way the Visio file format describes', () => {
+  const { bytes, warnings } = toVsdx(base(), { notes: NOTES, now: '2026-12-15T12:00:00.000Z' })
+  const parts = unzipSync(bytes)
+  assert.ok('visio/comments.xml' in parts)
+  // declared with the content type, and reached from the document part by the relationship type, as [MS-VSDX] says
+  const type = kids(parseXml(partText(bytes, '[Content_Types].xml')).children[0], 'Override').find((o) => o.attrs.PartName === '/visio/comments.xml')
+  assert.equal(type?.attrs.ContentType, 'application/vnd.ms-visio.comments+xml')
+  const rel = kids(parseXml(partText(bytes, 'visio/_rels/document.xml.rels')).children[0], 'Relationship').find((r) => r.attrs.Type === 'http://schemas.microsoft.com/visio/2010/relationships/comments')
+  assert.equal(rel?.attrs.Target, 'comments.xml')
+  assert.equal(new Set(kids(parseXml(partText(bytes, 'visio/_rels/document.xml.rels')).children[0], 'Relationship').map((r) => r.attrs.Id)).size, 3, 'relationship ids are unique')
+
+  const root = parseXml(partText(bytes, 'visio/comments.xml')).children[0]
+  assert.equal(root.name, 'Comments')
+  const authors = kids(kid(root, 'AuthorList'), 'AuthorEntry')
+  assert.deepEqual(authors.map((a) => [a.attrs.ID, a.attrs.Name, a.attrs.Initials]), [['1', 'Change log', 'CL']])
+  const comments = kids(kid(root, 'CommentList'), 'CommentEntry')
+  assert.equal(comments.length, NOTES.length)
+
+  const pageId = kid(parseXml(partText(bytes, 'visio/pages/pages.xml')).children[0], 'Page')!.attrs.ID
+  const page = pageOf(bytes)
+  const shapeIds = new Set(shapesOf(page).map((x) => x.attrs.ID))
+  assert.deepEqual(comments.map((c) => c.attrs.CommentID), NOTES.map((_, i) => String(i + 1)), 'comment ids run from 1 and are not repeated')
+  for (const c of comments) {
+    assert.ok(authors.some((a) => a.attrs.ID === c.attrs.AuthorID), 'the author exists')
+    assert.equal(c.attrs.PageID, pageId, 'the comment is on the page that is in the drawing')
+    assert.ok(c.attrs.ShapeID === undefined || shapeIds.has(c.attrs.ShapeID), 'a comment on a shape names a shape that is there')
+    assert.match(c.attrs.Date, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/, 'a date without a zone, to the second, as Visio writes them')
+    assert.ok(c.attrs.EditDate >= c.attrs.Date)
+    assert.equal(c.attrs.Done, '0')
+  }
+  assert.equal(comments[0].attrs.Date, '2026-12-10T09:00:00', 'a version is dated when it was published')
+  assert.equal(comments[6].attrs.Date, '2026-12-15T12:00:00', 'work in progress is dated when the drawing was made')
+
+  // where each one is
+  const on = (i: number) => comments[i].attrs.ShapeID
+  assert.equal(on(0), undefined, 'a version note is on the page')
+  assert.equal(on(1), stepShape(page, 'check').attrs.ID, 'a step note is on the step')
+  assert.equal(on(6), stepShape(page, 'terms').attrs.ID)
+  const lane = shapesOf(page).find((x) => /^Swimlane/.test(x.attrs.NameU ?? '') && kid(x, 'Text')?.text === 'Counsel')!
+  assert.equal(on(3), lane.attrs.ID, 'a lane note is on the lane')
+  // a link note is on the connector that is glued from Check invoice to Review terms
+  const glued = kids(kid(page, 'Connects'), 'Connect').filter((c) => c.attrs.FromSheet === on(2))
+  assert.equal(glued.find((c) => c.attrs.FromCell === 'BeginX')?.attrs.ToSheet, stepShape(page, 'check').attrs.ID)
+  assert.equal(glued.find((c) => c.attrs.FromCell === 'EndX')?.attrs.ToSheet, stepShape(page, 'terms').attrs.ID)
+  assert.equal(on(4), undefined, 'a note about something that was removed is on the page')
+  assert.equal(on(5), undefined, 'so is one about a step that is not in the drawing')
+
+  // what they say: the version and what changed, then the note itself
+  const say = (i: number) => comments[i].text
+  assert.match(say(0), /^v1 · published\s+First version$/)
+  assert.match(say(1), /^v2 · name changed \(Check → Check invoice\)\s+Matches the audit wording$/)
+  assert.match(say(4), /^v2 · Post payment: task removed\s+Paid in the ERP now$/, 'on the page, a note says what it is about')
+  assert.match(say(6), /^v3 · WIP · time limit changed \(empty → 1 day\)\s+To be confirmed & <agreed>$/, 'markup in a note is text, not markup')
+  assert.ok(say(1).includes('\n'), 'the line about the change and the note are on separate lines')
+
+  // the notes about a step are also in its Shape Data, for programs that do not show comments
+  assert.equal(dataOf(stepShape(page, 'check'))['Change notes'], 'v2: Matches the audit wording')
+  assert.equal(dataOf(stepShape(page, 'terms'))['Change notes'], 'v3 · WIP: To be confirmed & <agreed>')
+  assert.equal(dataOf(stepShape(page, 'post'))['Change notes'], undefined)
+  assert.ok(warnings.some((w) => new RegExp(`${NOTES.length} change-log notes are in the drawing as comments`).test(w)))
+})
+
+test('without notes there is no comments part, and a drawing with comments still reads back as the same process', () => {
+  for (const opts of [undefined, { notes: [] }]) {
+    const parts = unzipSync(toVsdx(base(), opts).bytes)
+    assert.ok(!('visio/comments.xml' in parts))
+    assert.ok(!partText(toVsdx(base(), opts).bytes, '[Content_Types].xml').includes('comments'))
+    assert.ok(!partText(toVsdx(base(), opts).bytes, 'visio/_rels/document.xml.rels').includes('comments'))
+  }
+  const f = base()
+  const back = fromVsdx(toVsdx(f, { notes: NOTES }).bytes, 'Back').file
+  const byId = (p: ProcessFile) => p.nodes.map((n) => [n.id, n.label, n.type]).sort((a, b) => a[0].localeCompare(b[0]))
+  assert.deepEqual(byId(back), byId(f), 'the steps come back by their own ids (the order follows the lanes)')
+  assert.equal(back.edges.length, f.edges.length)
+  assert.ok(back.nodes.every((n) => !n.metadata), 'the notes kept in Shape Data for other programs are not brought back as extra fields')
+  assert.equal(JSON.stringify(toVsdx(f, { notes: NOTES, now: '2026-12-15T12:00:00.000Z' }).bytes), JSON.stringify(toVsdx(f, { notes: NOTES, now: '2026-12-15T12:00:00.000Z' }).bytes), 'the same input gives the same file')
+})
+
+test('a document and a sub-process are drawn as Visio shapes, with their files as hyperlinks, and come back as what they were', () => {
+  const f: ProcessFile = {
+    ...base(),
+    nodes: base().nodes.map((n) =>
+      n.id === 'terms'
+        ? {
+            ...n,
+            type: 'document',
+            attachments: [
+              { id: 'a1', title: 'Terms template', url: 'https://example.sharepoint.com/sites/legal/terms.docx' },
+              { id: 'a2', title: 'Signed copies', url: '\\\\fileserver\\legal\\signed' },
+            ],
+            access: { editors: ['counsel'], readers: ['mgr', 'clerk'] },
+          }
+        : n.id === 'post'
+          ? { ...n, type: 'process', subprocess: { process: 'payments', step: 'start', path: 'payments.raci.json' }, handoffs: [{ id: 'h1', process: 'payments', step: 'start', label: 'to payments' }] }
+          : n,
+    ),
+  }
+  const { bytes } = toVsdx(f)
+  const page = pageOf(bytes)
+  const doc = stepShape(page, 'terms')
+  const sub = stepShape(page, 'post')
+  assert.match(doc.attrs.NameU, /^Document\.\d+$/)
+  assert.match(sub.attrs.NameU, /^Subprocess\.\d+$/)
+
+  // the files are hyperlinks: one row each, in Visio's own cells, and none is the default (a double click keeps editing the text)
+  const section = kids(doc, 'Section').find((x) => x.attrs.N === 'Hyperlink')!
+  const rows = kids(section, 'Row').map((r) => Object.fromEntries(kids(r, 'Cell').map((c) => [c.attrs.N, c.attrs.V])))
+  assert.deepEqual(rows.map((r) => [r.Description, r.Address]), [['Terms template', 'https://example.sharepoint.com/sites/legal/terms.docx'], ['Signed copies', '\\\\fileserver\\legal\\signed']])
+  assert.ok(rows.every((r) => r.Default === '0' && r.NewWindow === '0' && r.Invisible === '0' && 'SubAddress' in r && 'ExtraInfo' in r && 'Frame' in r && 'SortKey' in r))
+  assert.deepEqual(kids(section, 'Row').map((r) => r.attrs.N), ['Row_1', 'Row_2'])
+  assert.ok(!kids(stepShape(page, 'check'), 'Section').some((x) => x.attrs.N === 'Hyperlink'), 'a step with no files has no hyperlink section')
+
+  // and what a person reading the drawing sees as Shape Data
+  const d = dataOf(doc)
+  assert.equal(d['Kept in'], 'SharePoint, Network share')
+  assert.equal(d['Can edit'], 'Counsel')
+  assert.deepEqual(d['Can read'].split(', ').sort(), ['AP Clerk', 'Manager'])
+  const e = dataOf(sub)
+  assert.deepEqual([e.Process, e['Process step'], e['Process file'], e['Hands off to']], ['payments', 'start', 'payments.raci.json', 'to payments: payments / start'])
+
+  // the outlines are fractions of the box: a wavy bottom for the document, a bar down each side for the sub-process
+  const outline = (x: XNode) => kids(kids(x, 'Section').find((s) => s.attrs.N === 'Geometry'), 'Row').map((r) => [Number(kids(r, 'Cell')[0].attrs.V), Number(kids(r, 'Cell')[1].attrs.V)])
+  const wavy = outline(doc)
+  assert.ok(wavy.length > 12, 'a wave takes a good many points')
+  assert.ok(wavy.every(([x, y]) => x >= 0 && x <= 1 && y >= 0 && y <= 1), 'and every one is inside the box')
+  assert.deepEqual([wavy[0], wavy[wavy.length - 1]], [wavy[0], wavy[0]], 'the outline is closed')
+  assert.ok(new Set(wavy.filter(([x]) => x > 0 && x < 1).map(([, y]) => y)).size > 3, 'the bottom edge is not straight')
+  const bars = outline(sub)
+  assert.deepEqual([bars[0], bars[bars.length - 1]], [bars[0], bars[0]], 'the outline is closed')
+  assert.equal(new Set(bars.map(([x]) => x)).size, 4, 'two bars, so four distinct x positions: both sides and both bars')
+
+  // read back
+  const back = fromVsdx(bytes, 'Back').file
+  const t = back.nodes.find((n) => n.id === 'terms')!
+  const p = back.nodes.find((n) => n.id === 'post')!
+  assert.equal(t.type, 'document')
+  assert.equal(p.type, 'process')
+  assert.deepEqual(t.attachments!.map((a) => [a.title, a.url]), [['Terms template', 'https://example.sharepoint.com/sites/legal/terms.docx'], ['Signed copies', '\\\\fileserver\\legal\\signed']])
+  assert.deepEqual(roleNames(back, t.access?.editors), ['Counsel'])
+  assert.deepEqual(roleNames(back, t.access?.readers), ['AP Clerk', 'Manager'])
+  assert.deepEqual(p.subprocess, { process: 'payments', step: 'start', path: 'payments.raci.json' })
+  assert.equal(t.metadata, undefined, 'the rows that only describe the shape are not brought back as extra fields')
+  assert.equal(p.metadata, undefined)
+  assert.equal(back.nodes.find((n) => n.id === 'check')!.attachments, undefined)
+})
+
+test('in a drawing from Visio, Document and Subprocess shapes keep their type and hyperlinks that go somewhere become files', () => {
+  const masters = `<Masters ${NS}>${['Process', 'Document', 'Dynamic connector', 'Subprocess', 'Multi-document'].map((n, i) => `<Master ID="${i + 1}" NameU="${n}"/>`).join('')}</Masters>`
+  const links = (rows: [string, string, string][]) => `<Section N="Hyperlink">${rows.map(([d, a, sub], i) => `<Row N="Row_${i + 1}"><Cell N="Description" V="${d}"/><Cell N="Address" V="${a}"/><Cell N="SubAddress" V="${sub}"/></Row>`).join('')}</Section>`
+  const page = `<PageContents ${NS}><Shapes>
+    ${box(10, 1, 2, 4, 'Receive order')}
+    ${box(11, 2, 5, 4, 'Order form', links([['The form', 'https://example.com/forms/order.pdf', 'page=2'], ['Jump to page 2', '', 'Page-2'], ['', 'C:\\Forms\\order.xlsx', '']]) + data([['Can edit', 'Sales'], ['Readers', 'Warehouse, Finance']]))}
+    ${box(12, 4, 8, 4, 'Fulfilment', data([['Process', 'fulfilment'], ['Hands off to', 'shipping']]))}
+    ${box(13, 5, 11, 4, 'Packing slips', data([['Process', 'not a process']]))}
+    ${line(20, 10, 11)}${line(21, 11, 12)}${line(22, 12, 13)}
+  </Shapes><Connects>
+    <Connect FromSheet="20" FromCell="BeginX" ToSheet="10"/><Connect FromSheet="20" FromCell="EndX" ToSheet="11"/>
+    <Connect FromSheet="21" FromCell="BeginX" ToSheet="11"/><Connect FromSheet="21" FromCell="EndX" ToSheet="12"/>
+    <Connect FromSheet="22" FromCell="BeginX" ToSheet="12"/><Connect FromSheet="22" FromCell="EndX" ToSheet="13"/>
+  </Connects></PageContents>`
+  const { file } = fromVsdx(pkg(page, masters), 'Orders')
+  const by = (label: string) => file.nodes.find((n) => n.label === label)!
+  assert.deepEqual(file.nodes.map((n) => [n.label, n.type]), [['Receive order', 'task'], ['Order form', 'document'], ['Fulfilment', 'process'], ['Packing slips', 'document']])
+  const form = by('Order form')
+  assert.deepEqual(form.attachments!.map((a) => [a.title, a.url]), [['The form', 'https://example.com/forms/order.pdf#page=2'], ['order.xlsx', 'C:\\Forms\\order.xlsx']], 'a jump to another page of the drawing has no address, so it is not a file')
+  assert.deepEqual(form.attachments!.map((a) => a.id), ['a1', 'a2'])
+  assert.deepEqual(roleNames(file, form.access?.editors), ['Sales'])
+  assert.deepEqual(roleNames(file, form.access?.readers), ['Finance', 'Warehouse'])
+  assert.deepEqual(by('Fulfilment').subprocess, { process: 'fulfilment' })
+  assert.equal(by('Fulfilment').metadata, undefined)
+  assert.equal(by('Packing slips').subprocess, undefined, 'a Process field on a shape that is not a sub-process is just a field')
+  assert.deepEqual(by('Packing slips').metadata, { Process: 'not a process' })
 })

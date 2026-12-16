@@ -10,6 +10,7 @@ import {
 import { SettingsProvider, useSettings } from './settings'
 import { sampleFile } from './templates'
 import { statusText, useStudio } from './studio'
+import { exportNotes } from './changelog'
 import { useVersions } from './useVersions'
 import { byStep, validate, type Issue } from './validate'
 import { Canvas, type CanvasApi, type ContextTarget, type Selection } from './ui/Canvas'
@@ -118,6 +119,8 @@ function Shell() {
   const changes = useMemo(() => (showChanges && s.open && versions.ready ? versions.changes(compareN) : undefined), [showChanges, s.open, versions.ready, versions.changes, compareN])
   // with nothing to compare with there is nothing to mark on the diagram
   const marked = changes?.base ? changes : undefined
+  // the notes written on the change log, for the Visio export to carry as comments; worked out only while that dialog is open
+  const exportable = useMemo(() => (dialog?.kind === 'export' && s.open && versions.ready ? exportNotes(versions.history, file, versions.ctx) : undefined), [dialog?.kind, s.open, versions.ready, versions.history, versions.ctx, file])
 
   // a different process: forget what was selected
   useEffect(() => {
@@ -812,9 +815,11 @@ function Shell() {
                   className={`ver-chip ${versions.status.state === 'draft' ? 'wip' : 'published'}`}
                   data-testid="version-chip"
                   title={`${versions.status.state === 'draft' ? 'Work in progress' : 'Published'}${versions.branch ? ` on the branch ${versions.branch}` : ''}. Open the versions and the change log.`}
+                  aria-label={versions.status.label}
                   onClick={() => showPanel('versions')}
                 >
-                  <span className="dot" />{versions.status.label}
+                  <span className="dot" />
+                  <span>{versions.status.label.split(' · ')[0]}<span className="ver-state">{versions.status.label.includes(' · ') ? ` · ${versions.status.label.split(' · ').slice(1).join(' · ')}` : ''}</span></span>
                 </button>
               )}
             </>
@@ -974,7 +979,7 @@ function Shell() {
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === 'export' && <ExportDialog file={file} path={s.path} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'export' && <ExportDialog file={file} path={s.path} notes={exportable} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'github' && <GitHubDialog prefill={dialog.prefill} onConnect={s.connectGitHub} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'setup' && <SetupDialog file={file} tab={dialog.tab} onEdit={edit} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'people' && (

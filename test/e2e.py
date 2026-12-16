@@ -2223,6 +2223,47 @@ def versions(app):
     check("version 2 shows what it was for and its note", "Renamed and trimmed" in v2.inner_text() and "Matches the audit wording" in v2.inner_text(), v2.inner_text()[:300])
     check("version 1 is one line: created", "Created with 6 steps" in app.pg.locator('.log-entry[data-version="1"]').text_content(), app.pg.locator('.log-entry[data-version="1"]').text_content())
 
+    # the notes go into a Visio drawing as comments, on the shapes they are about
+    import zipfile
+    from xml.etree import ElementTree
+    app.pg.locator("header .btn", has_text="Export").click()
+    app.pg.wait_for_timeout(250)
+    app.pg.locator("label.format").filter(has=app.pg.locator("b", has_text=re.compile("^Visio drawing$"))).locator("input").check()
+    app.pg.locator('.export-preview img[alt="Preview of the diagram"]').wait_for(timeout=10000)
+    app.pg.wait_for_timeout(300)
+    sw = app.dialog().locator("label.switch", has_text="Notes from the change log as comments")
+    check("the Visio export offers the notes, with how many", sw.count() == 1 and re.search(r"\(\d+\)", sw.inner_text()) is not None, sw.count() and sw.inner_text())
+    check("and it is on", sw.locator("input").is_checked())
+    with app.pg.expect_download() as dl:
+        app.dialog().get_by_role("button", name=re.compile("^Download")).click()
+    z = zipfile.ZipFile(dl.value.path())
+    ns = "{http://schemas.microsoft.com/office/visio/2012/main}"
+    check("the drawing has a comments part", "visio/comments.xml" in z.namelist(), z.namelist())
+    root = ElementTree.fromstring(z.read("visio/comments.xml"))
+    comments = root.find(f"{ns}CommentList").findall(f"{ns}CommentEntry")
+    texts = [c.text or "" for c in comments]
+    check("the note on the step is a comment", any("Matches the audit wording" in t for t in texts), texts)
+    check("so is what version 2 was for", any("Renamed and trimmed" in t and t.startswith("v2") for t in texts), texts)
+    page = ElementTree.fromstring(z.read("visio/pages/page1.xml"))
+    shape_ids = {sh.get("ID"): sh for sh in page.find(f"{ns}Shapes").findall(f"{ns}Shape")}
+    on_step = [c for c in comments if "Matches the audit wording" in (c.text or "")]
+    step_shape = shape_ids.get(on_step[0].get("ShapeID")) if on_step else None
+    step_data = {}
+    for sec in (step_shape.findall(f"{ns}Section") if step_shape is not None else []):
+        if sec.get("N") == "Property":
+            for row in sec.findall(f"{ns}Row"):
+                cells = {c.get("N"): c.get("V") for c in row.findall(f"{ns}Cell")}
+                step_data[cells.get("Label")] = cells.get("Value")
+    check("and it is on the shape of Check invoice", step_data.get("Step ID") == "check", step_data.get("Step ID"))
+    check("a comment is dated and has an author", all(c.get("Date") and c.get("AuthorID") == "1" for c in comments) and root.find(f"{ns}AuthorList").find(f"{ns}AuthorEntry").get("Name") == "Change log")
+    sw.locator("input").uncheck()
+    app.pg.wait_for_timeout(300)
+    with app.pg.expect_download() as dl2:
+        app.dialog().get_by_role("button", name=re.compile("^Download")).click()
+    check("with the switch off the drawing has no comments", "visio/comments.xml" not in zipfile.ZipFile(dl2.value.path()).namelist())
+    app.pg.keyboard.press("Escape")
+    app.pg.wait_for_timeout(250)
+
     # it all survives a reload
     app.reload()
     app.pg.locator('[data-testid="version-chip"]').wait_for()
@@ -2539,6 +2580,16 @@ def phone(app):
     boxes = app.pg.evaluate("[...document.querySelectorAll('header button')].filter(b => b.getBoundingClientRect().width).map(b => { const r = b.getBoundingClientRect(); return [b.getAttribute('aria-label') || b.textContent.trim(), Math.round(r.left), Math.round(r.right), Math.round(r.height)] })")
     check("every toolbar button is on the screen", all(l >= 0 and r <= vw for _, l, r, _ in boxes), [b for b in boxes if b[1] < 0 or b[2] > vw])
     check("and big enough to tap (44px)", all(h >= 40 for *_, h in boxes), [b for b in boxes if b[3] < 40])
+    clash = app.pg.evaluate("""(() => {
+      const r = [...document.querySelectorAll('header button, header .doc-title')].filter(b => b.getBoundingClientRect().width).map(b => [b.getAttribute('aria-label') || b.textContent.trim(), b.getBoundingClientRect()])
+      const out = []
+      for (let i = 0; i < r.length; i++) for (let j = i + 1; j < r.length; j++) {
+        const a = r[i][1], b = r[j][1]
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push([r[i][0], r[j][0]])
+      }
+      return out
+    })()""")
+    check("and none of them sits on top of another", not clash, clash)
     app.pg.screenshot(path=str(SHOTS / "phone-main.png"))
     check("the Add button floats over the diagram", app.pg.locator(".fab").is_visible())
     n0 = app.nodes()
@@ -2559,7 +2610,10 @@ def phone(app):
     app.node("check").locator(".step").tap()
     app.pg.wait_for_timeout(250)
     check("tapping a step selects it", app.pg.locator(".react-flow__node-step.selected").get_attribute("data-id") == "check", app.pg.locator(".react-flow__node-step.selected").count())
-    check("tabs are reachable", app.pg.get_by_role("tab").count() == 4 and all(app.pg.get_by_role("tab").nth(i).is_visible() for i in range(4)))
+    tabs = app.pg.get_by_role("tab")
+    check("tabs are reachable", tabs.count() == 6 and all(tabs.nth(i).is_visible() for i in range(6)), tabs.count())
+    # the row of tabs scrolls sideways when it is wider than the screen; each tab can be brought into view and tapped
+    check("and each one can be scrolled to", all(app.pg.evaluate("(el) => { el.scrollIntoView({ inline: 'nearest' }); const r = el.getBoundingClientRect(); return r.left >= -1 && r.right <= window.innerWidth + 1 }", tabs.nth(i).element_handle()) for i in range(6)))
     app.tab("RACI")
     app.pg.screenshot(path=str(SHOTS / "phone-matrix.png"))
     check("the RACI table scrolls inside its panel, not the page", overflow() <= 0)

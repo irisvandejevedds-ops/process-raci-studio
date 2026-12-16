@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import sample from '../../src/sample.raci.json'
 import { diffProcess, summarizeDiff } from '../../src/diff'
-import { buildLog, changeLines, diffAgainst, lineText } from '../../src/changelog'
+import { buildLog, changeLines, diffAgainst, exportNotes, lineText } from '../../src/changelog'
 import {
   blankHistory, notesOf, parseHistory, previousVersion, publish, serializeHistory, setNote, setVersionNote, statusOf, trimHistory,
   type HistoryFile, type VersionContext,
@@ -266,4 +266,48 @@ test('a history file with no notes stays as small as before', () => {
   assert.equal(/notes|draftNotes/i.test(text), false)
   const same: HistoryFile = parseHistory(text)
   assert.equal(same.versions.length, 2)
+})
+
+// ---- notes for an export ----
+
+test('every note of the history is listed oldest first with the place it belongs, and the ones with no line left are counted', () => {
+  const v1 = base()
+  // v2 renames a step and removes another; the draft then puts a label on a link
+  const v2 = deleteStep(updateStep(v1, 'check', (s) => ({ ...s, label: 'Check the invoice' })), 'post')
+  const draft = updateLink(v2, 'e2', { label: 'Pass on' })
+  let h = publish(blankHistory(v1.id), v1, { at: at(0), note: 'First' }).history
+  h = publish(h, v2, { at: at(1), note: 'Renamed, and payment moved out' }).history
+  h = setNote(h, 2, 'step:check:label', ' Matches the audit wording ')
+  h = setNote(h, 2, 'step:post', 'Payment is made in the ERP now')
+  h = setNote(h, 2, 'step:nothing:label', 'Written about a line this version never had')
+  h = setNote(h, 'draft', 'link:e2:label', 'Ask legal if this wording is fine')
+
+  const { notes, dropped } = exportNotes(h, draft)
+  assert.equal(dropped, 1, 'the note on a line that is not in the log is not exported')
+  assert.deepEqual(notes.map((n) => [n.version, n.target.kind, n.target.id ?? '', n.text]), [
+    ['v1', 'page', '', 'First'],
+    ['v2', 'page', '', 'Renamed, and payment moved out'],
+    ['v2', 'step', 'check', 'Matches the audit wording'],
+    ['v2', 'page', '', 'Payment is made in the ERP now'],
+    ['v3 · WIP', 'link', 'e2', 'Ask legal if this wording is fine'],
+  ])
+  const by = (text: string) => notes.find((n) => n.text.startsWith(text))!
+  assert.equal(by('Matches').about, 'name changed (Check invoice → Check the invoice)')
+  assert.equal(by('Matches').subject, 'Check the invoice')
+  assert.equal(by('Matches').at, at(1))
+  assert.equal(by('Payment is made').subject, 'Post payment', 'a step that is gone is named, since the note goes on the page')
+  assert.equal(by('Payment is made').about, 'task removed')
+  assert.equal(by('First').about, 'published')
+  assert.equal(by('Ask legal').at, undefined, 'work in progress has no date')
+  assert.equal(by('Ask legal').subject, 'Check the invoice → Review terms')
+})
+
+test('a history with no notes gives none, and a note on a lane or a link that is still there stays on it', () => {
+  const { v2, h } = twoVersions()
+  assert.deepEqual(exportNotes(blankHistory('x'), v2), { notes: [], dropped: 0 })
+  const lane = updateLane(v2, 'fin', { name: 'Accounts' })
+  const withLane = setNote(h, 'draft', 'lane:fin:name', 'Finance is now called Accounts')
+  const out = exportNotes(withLane, lane).notes
+  assert.deepEqual(out.filter((n) => n.version !== 'v1' && n.version !== 'v2').map((n) => [n.target.kind, n.target.id]), [['lane', 'fin']])
+  assert.equal(exportNotes(withLane, lane).notes.find((n) => n.target.kind === 'lane')!.about, 'name changed (Finance → Accounts)')
 })

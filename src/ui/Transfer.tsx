@@ -4,6 +4,7 @@ import {
   EXPORT_FORMATS, IMPORT_FORMATS, VSDX_MIME, exportText, fromVsdx, importText, isOldVisioName, isVisioName, mergeCsv, toVsdx,
   type ExportFormat, type ExportOptions, type ImportFormat, type ImportResult,
 } from '../codecs'
+import type { ExportNote } from '../changelog'
 import { svgToPng } from '../codecs/image'
 import { toSvg } from '../codecs/svg'
 import { serialize, slug, type ProcessFile } from '../model'
@@ -166,7 +167,7 @@ export function ImportDialog(props: {
 
 const DELIMS = [[',', 'Comma'], [';', 'Semicolon'], ['\t', 'Tab']] as const
 
-export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(): void }) {
+export function ExportDialog(props: { file: ProcessFile; path?: string; /** notes from the change log, which a Visio drawing can carry as comments */ notes?: { notes: ExportNote[]; dropped: number }; onClose(): void }) {
   const { file } = props
   const kit = useKit()
   const [format, setFormat] = useState<ExportFormat>('json')
@@ -178,6 +179,7 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
     report: { byRole: true, details: true },
   })
   const [scale, setScale] = useState(2)
+  const [withNotes, setWithNotes] = useState(true)
   const info = EXPORT_FORMATS.find((f) => f.id === format)!
   const base = (props.path?.split('/').pop() ?? '').replace(/\.raci\.json$/i, '') || slug(file.name ?? file.id, 'process')
   const fileName = format === 'json' ? `${base}.raci.json` : format === 'csv' ? `${base}-raci.csv` : format === 'board' ? `${base}-board.csv` : format === 'report' ? `${base}-report.html` : `${base}${info.ext}`
@@ -187,7 +189,7 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
     try {
       if (format === 'vsdx') {
         // the preview is the same diagram as a picture, in the light colours the drawing is made in
-        const made = toVsdx(file)
+        const made = toVsdx(file, withNotes && props.notes?.notes.length ? { notes: props.notes.notes, now: new Date().toISOString() } : {})
         const s = toSvg(file, { theme: 'light', title: false })
         return { text: s.text, bytes: made.bytes, warnings: made.warnings, width: s.width, height: s.height }
       }
@@ -199,7 +201,7 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
     } catch (e) {
       return { text: '', bytes: undefined, warnings: [(e as Error).message], width: 0, height: 0 }
     }
-  }, [file, format, opts])
+  }, [file, format, opts, withNotes, props.notes])
   const image = format === 'svg' || format === 'png' || format === 'vsdx'
   const isText = format !== 'png' && format !== 'vsdx'
   // inside another page (a preview, an embed) the browser often refuses downloads, so Copy matters more
@@ -260,6 +262,14 @@ export function ExportDialog(props: { file: ProcessFile; path?: string; onClose(
                 <Switch checked={opts.report.byRole !== false} onChange={(byRole) => patch('report', { byRole })} label="List each role's steps" help="A short card per role: what it is responsible for, accountable for, and so on." />
                 <Switch checked={opts.report.details !== false} onChange={(details) => patch('report', { details })} label="A table of every step" help="With its lane, description, time limit and notes." />
               </>
+            )}
+            {format === 'vsdx' && props.notes && (props.notes.notes.length > 0 || props.notes.dropped > 0) && (
+              <Switch
+                checked={withNotes}
+                onChange={setWithNotes}
+                label={`Notes from the change log as comments (${props.notes.notes.length})`}
+                help={`Each note goes on the step, link or lane it is about, marked with its version. Visio shows them under Review.${props.notes.dropped ? ` ${plural(props.notes.dropped, 'note')} on changes that are no longer in the log ${props.notes.dropped === 1 ? 'is' : 'are'} left out.` : ''}`}
+              />
             )}
             {format === 'markdown' && <Switch checked={!!opts.markdown.extras} onChange={(extras) => patch('markdown', { extras })} label="Keep the layout and extra fields in a hidden comment" help="So the note can be opened here again without losing anything." />}
             {format === 'csv' && (

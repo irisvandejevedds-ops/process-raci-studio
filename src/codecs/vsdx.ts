@@ -1,10 +1,13 @@
 // Visio drawings (.vsdx). A .vsdx is a zip of XML parts. Reading takes the steps, connectors and swimlanes of a
-// flowchart and what is in each shape's Shape Data. Writing makes a drawing that can be opened and edited in Visio.
+// flowchart, what is in each shape's Shape Data and its hyperlinks. Writing makes a drawing that can be opened and edited
+// in Visio, with the change-log notes as comments on the shapes they are about.
 // Nothing here needs a browser, so the tests run it as it is.
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { platformLabel, platformOf, titleFromAddress } from '../attachments'
+import type { ExportNote } from '../changelog'
 import { NODE_H, NODE_W, layout, sides } from '../layout'
 import { ID_PATTERN, slug, tidy, uniqueId } from '../model'
-import type { Lane, Letter, Point, ProcessFile, Raci, Role, Step } from '../types'
+import type { Access, Attachment, Lane, Letter, Point, ProcessFile, ProcessRef, Raci, Role, Step } from '../types'
 import type { ImportResult } from './csv'
 import { kid, kids, parseXml, type XNode } from './xml'
 
@@ -42,6 +45,8 @@ interface VShape {
   cells: Record<string, string>
   /** Shape Data: label -> value */
   data: Record<string, string>
+  /** the shape's hyperlinks that go somewhere (a jump to another page of the drawing has no address) */
+  links: { title: string; url: string }[]
   outline: { t: string; x: number; y: number }[]
 }
 interface VConnect { line: string; cell: string; to: string }
@@ -70,6 +75,17 @@ function readPage(xml: string, masters: Map<string, string>): { shapes: VShape[]
           if (label && value) data[label] = value
         }
       }
+      const links: VShape['links'] = []
+      for (const sec of kids(s, 'Section')) {
+        if (sec.attrs.N !== 'Hyperlink') continue
+        for (const row of kids(sec, 'Row')) {
+          if (row.attrs.Del === '1') continue
+          const rc = cellsOf(row)
+          const address = collapse(rc.Address ?? '')
+          const sub = collapse(rc.SubAddress ?? '')
+          if (address) links.push({ title: collapse(rc.Description ?? ''), url: sub ? `${address}#${sub}` : address })
+        }
+      }
       const geometry = kids(s, 'Section').find((x) => x.attrs.N === 'Geometry')
       const shape: VShape = {
         id: s.attrs.ID ?? '',
@@ -83,6 +99,7 @@ function readPage(xml: string, masters: Map<string, string>): { shapes: VShape[]
         text: collapse(kid(s, 'Text')?.text ?? ''),
         cells: c,
         data,
+        links,
         // Visio writes some outlines as fractions of the box (RelMoveTo, RelLineTo); rows marked Del were removed
         outline: kids(geometry, 'Row')
           .filter((r) => r.attrs.Del !== '1')
@@ -101,7 +118,7 @@ function readPage(xml: string, masters: Map<string, string>): { shapes: VShape[]
   return { shapes, connects }
 }
 
-type Kind = 'lane' | 'line' | 'skip' | 'task' | 'decision' | 'start' | 'end' | 'terminator'
+type Kind = 'lane' | 'line' | 'skip' | 'task' | 'decision' | 'start' | 'end' | 'terminator' | 'document' | 'process'
 
 /** What a shape is, from its master's name (Process, Decision, Swimlane...) and, failing that, its outline. */
 function classify(s: VShape): Kind {
@@ -111,6 +128,8 @@ function classify(s: VShape): Kind {
   if (/separator|phase|swim\s*lane\s*list|cross-?\s*functional|^title|^header|border|background|callout|annotation|legend|watermark|^text\b|^comment|page (number|title)/.test(n)) return 'skip'
   if (/decision|diamond|gateway/.test(n)) return 'decision'
   if (/start\s*\/\s*end|terminator|oval|ellipse|^terminal/.test(n)) return 'terminator'
+  if (/^(multi-?\s*)?documents?\b/.test(n)) return 'document'
+  if (/^(sub-?\s*process|predefined process)/.test(n)) return 'process'
   if (/^(start|begin|trigger)/.test(n)) return 'start'
   if (/^(end|stop|finish)\b/.test(n)) return 'end'
   if (s.group && !s.text) return 'skip'
@@ -135,6 +154,14 @@ const FIELD_LABELS: [RegExp, 'description' | 'notes' | 'sla' | 'id'][] = [
   [/^(time limit|sla|duration|cycle time|turnaround|time)$/i, 'sla'],
   [/^step id$/i, 'id'],
 ]
+
+/** Who may change a document, and who may only read it */
+const ACCESS_LABELS: [RegExp, keyof Access][] = [
+  [/^(can edit|editors?)$/i, 'editors'],
+  [/^(can read|readers?|read[- ]only)$/i, 'readers'],
+]
+/** Rows this app writes for a reader of the drawing; they say nothing that the shape does not already say, so they are not read back */
+const DERIVED_LABELS = /^(kept in|hands off to|change notes)$/i
 
 function build(shapes: VShape[], connects: VConnect[], title: string): ImportResult {
   const warnings: string[] = []
@@ -202,10 +229,23 @@ function build(shapes: VShape[], connects: VConnect[], title: string): ImportRes
     let notes: string | undefined
     let sla: string | undefined
     let wanted: string | undefined
+    const access: Access = {}
+    const sub: Partial<Record<'process' | 'step' | 'path', string>> = {}
+    const k = kind.get(s)!
     for (const [label, value] of Object.entries(s.data)) {
       const letter = LETTER_LABELS.find(([re]) => re.test(label))?.[1]
       const field = FIELD_LABELS.find(([re]) => re.test(label))?.[1]
-      if (letter) {
+      const who = ACCESS_LABELS.find(([re]) => re.test(label))?.[1]
+      const ref = k === 'process' ? ({ process: 'process', 'process step': 'step', 'process file': 'path' } as const)[label.toLowerCase()] : undefined
+      if (DERIVED_LABELS.test(label)) continue
+      if (who) {
+        for (const name of value.split(/\s*[,;]\s*/).filter(Boolean)) {
+          const id = roleId(name)
+          const have = access[who] ?? (access[who] = [])
+          if (!have.includes(id)) have.push(id)
+        }
+      } else if (ref && (ref === 'path' || ID_PATTERN.test(value))) sub[ref] = value
+      else if (letter) {
         for (const name of value.split(/\s*[,;]\s*/).filter(Boolean)) {
           const id = roleId(name)
           const have = raci[letter] ?? (raci[letter] = [])
@@ -220,7 +260,8 @@ function build(shapes: VShape[], connects: VConnect[], title: string): ImportRes
     const label = s.text || `Step ${s.id}`
     const taken = nodes.map((n) => n.id)
     const id = wanted && ID_PATTERN.test(wanted) && !taken.includes(wanted) ? wanted : uniqueId(taken, slug(label, 'step'))
-    const k = kind.get(s)!
+    const attachments: Attachment[] = s.links.map((l, i) => ({ id: `a${i + 1}`, title: l.title || titleFromAddress(l.url), url: l.url }))
+    const subprocess: ProcessRef | undefined = sub.process ? { process: sub.process, ...(sub.step && ID_PATTERN.test(sub.step) ? { step: sub.step } : {}), ...(sub.path ? { path: sub.path } : {}) } : undefined
     nodes.push({
       id,
       type: k,
@@ -230,6 +271,9 @@ function build(shapes: VShape[], connects: VConnect[], title: string): ImportRes
       ...(sla ? { sla } : {}),
       ...(notes ? { notes } : {}),
       ...(Object.keys(raci).length ? { raci } : {}),
+      ...(attachments.length ? { attachments } : {}),
+      ...(access.editors || access.readers ? { access } : {}),
+      ...(subprocess ? { subprocess } : {}),
       ...(Object.keys(meta).length ? { metadata: meta } : {}),
     })
     nodeOf.set(s, id)
@@ -388,6 +432,8 @@ interface Draw {
   /** the text runs up the shape, inside a strip this wide */
   strip?: number
   data?: [string, string][]
+  /** hyperlinks and storage paths: one row each in the shape's Hyperlink section */
+  links?: { title: string; url: string }[]
 }
 
 /** A connector from one step to another: points on the page in inches (y upwards), the step names it is glued to, and where its label hangs. */
@@ -406,6 +452,8 @@ const LAYER = '<Section N="Layer"><Row IX="0"><Cell N="Name" V="Connector"/><Cel
 const GLUE_BEGIN = '_WALKGLUE(BegTrigger,EndTrigger,WalkPreference)'
 const GLUE_END = '_WALKGLUE(EndTrigger,BegTrigger,WalkPreference)'
 const LINE_COLOR = '#475569'
+/** The one page of the drawing: the Pages part and the comments both name it */
+const PAGE_ID = 0
 
 /** Visio's own "Dynamic connector": a line that follows the shapes it is glued to and finds its own way between them. */
 const CONNECTOR_MASTER = `<Shape ID="1" OriginalID="0" Type="Shape" LineStyle="0" FillStyle="0" TextStyle="0">${[
@@ -446,8 +494,38 @@ const CONNECTOR_MASTER = `<Shape ID="1" OriginalID="0" Type="Shape" LineStyle="0
   cell('LayerMember', 0),
 ].join('')}${charSection(8)}<Section N="Control"><Row N="TextPosition">${cell('X', 0)}${cell('Y', -1.1811)}${cell('XDyn', 0, 'Controls.TextPosition')}${cell('YDyn', -1.1811, 'Controls.TextPosition.Y')}${cell('XCon', 5, 'IF(OR(STRSAME(SHAPETEXT(TheText),""),HideText),5,0)')}${cell('YCon', 0)}${cell('CanGlue', 0)}${cell('Prompt', 'Reposition Text')}</Row></Section><Section N="Geometry" IX="0">${cell('NoFill', 1)}${cell('NoLine', 0)}${cell('NoShow', 0)}${cell('NoSnap', 0)}${cell('NoQuickDrag', 0)}<Row T="MoveTo" IX="1">${cell('X', 0)}${cell('Y', 0)}</Row><Row T="LineTo" IX="2">${cell('X', 0)}${cell('Y', -1.1811)}</Row><Row T="LineTo" IX="3">${cell('X', 1.1811)}${cell('Y', -1.1811)}</Row></Section></Shape>`
 
+/** A document: a box with a wavy bottom edge, drawn as a polyline in the shape's own inches */
+const documentOutline = (w: number, h: number): [number, number][] => {
+  const base = h * 0.14
+  const wave = h * 0.1
+  const steps = 16
+  const bottom: [number, number][] = []
+  for (let i = steps; i >= 0; i--) bottom.push([(w * i) / steps, base + wave * Math.sin((2 * Math.PI * i) / steps)])
+  return [[0, h], [w, h], ...bottom, [0, h]]
+}
+/** A sub-process: a box with a bar down each side. The bars are drawn by going down and back up the same line. */
+const subprocessOutline = (w: number, h: number): [number, number][] => {
+  const bar = Math.min(w * 0.1, 0.16)
+  return [[0, 0], [w, 0], [w, h], [w - bar, h], [w - bar, 0], [w - bar, h], [bar, h], [bar, 0], [bar, h], [0, h], [0, 0]]
+}
+
+/** The drawing's comment author: the notes come from the change log, so no person is named as having written them */
+const COMMENT_AUTHOR = { name: 'Change log', initials: 'CL' }
+/** Visio writes dates in comments as local time with no zone; these are UTC read the same way, to the second */
+const stamp = (iso: string | undefined, fallback: string) => {
+  const d = new Date(iso ?? fallback)
+  return Number.isNaN(d.getTime()) ? '2000-01-01T00:00:00' : d.toISOString().slice(0, 19)
+}
+
+export interface VsdxOptions {
+  /** Notes from the change log. Each becomes a comment on the shape it is about, or on the page. */
+  notes?: ExportNote[]
+  /** The date given to a note that has none (work in progress). Without it, the newest date among the notes is used. */
+  now?: string
+}
+
 /** The process as a drawing Visio can open: lanes as bands, steps as flowchart shapes, links as connectors glued to them. */
-export function toVsdx(file: ProcessFile): { bytes: Uint8Array; warnings: string[] } {
+export function toVsdx(file: ProcessFile, opts: VsdxOptions = {}): { bytes: Uint8Array; warnings: string[] } {
   const L = layout(file)
   const IN = 1 / 96 // inches per pixel
   const M = 0.6 // margin
@@ -488,10 +566,15 @@ export function toVsdx(file: ProcessFile): { bytes: Uint8Array; warnings: string
     const prop = rows.length
       ? `<Section N="Property">${rows.map(([label, value], i) => `<Row N="${esc(label.replace(/[^A-Za-z0-9]/g, '') || `P${i}`)}"><Cell N="Value" V="${esc(clean(value))}" U="STR"/><Cell N="Label" V="${esc(label)}"/><Cell N="Type" V="0"/><Cell N="Invisible" V="0"/></Row>`).join('')}</Section>`
       : ''
+    // Visio's own rows are named Row_1, Row_2 ... ; none is the default, so a double click keeps editing the text
+    const hyperlinks = (o.links ?? []).filter((l) => l.url.trim())
+    const linkRows = hyperlinks.length
+      ? `<Section N="Hyperlink">${hyperlinks.map((l, i) => `<Row N="Row_${i + 1}">${cell('Description', clean(l.title))}${cell('Address', clean(l.url.trim()))}${cell('SubAddress', '')}${cell('ExtraInfo', '')}${cell('Frame', '')}${cell('SortKey', i + 1)}${cell('NewWindow', 0)}${cell('Default', 0)}${cell('Invisible', 0)}</Row>`).join('')}</Section>`
+      : ''
     const frac = (v: number, d: number) => f(d ? v / d : 0)
     const geom = `<Section N="Geometry" IX="0">${cell('NoFill', o.fill ? 0 : 1)}${cell('NoLine', 0)}${cell('NoShow', 0)}${cell('NoSnap', 0)}${cell('NoQuickDrag', 0)}${o.outline.map(([x, y], i) => `<Row T="${i ? 'RelLineTo' : 'RelMoveTo'}" IX="${i + 1}"><Cell N="X" V="${frac(x, o.w)}"/><Cell N="Y" V="${frac(y, o.h)}"/></Row>`).join('')}</Section>`
     const text = o.text ? `<Text>${esc(clean(o.text))}</Text>` : ''
-    return { id, name, xml: `<Shape ID="${id}" Type="Shape" Name="${esc(name)}" NameU="${esc(name)}">${cells.join('')}${charSection(o.size ?? 8, o.bold)}${paraSection}${prop}${geom}${text}</Shape>` }
+    return { id, name, xml: `<Shape ID="${id}" Type="Shape" Name="${esc(name)}" NameU="${esc(name)}">${cells.join('')}${charSection(o.size ?? 8, o.bold)}${paraSection}${prop}${linkRows}${geom}${text}</Shape>` }
   }
 
   /** A connector, written the way Visio writes its own: begin point at the origin, so it re-routes when a step it is glued to moves. */
@@ -538,13 +621,16 @@ export function toVsdx(file: ProcessFile): { bytes: Uint8Array; warnings: string
   // lanes first, so everything else is drawn over them
   const rect = (w: number, h: number): [number, number][] => [[0, 0], [w, 0], [w, h], [0, h], [0, 0]]
   const laneXml: string[] = []
+  const laneShape = new Map<string, number>()
   L.bands.forEach((b, i) => {
     const lane = file.lanes?.find((l) => l.id === b.id)
     const base = i % 2 ? '#e9eef2' : '#f4f6f8'
     const tint = hex(String(lane?.metadata?.color ?? ''))
     const w = L.width * IN
     const h = b.h * IN
-    laneXml.push(draw({ name: 'Swimlane', x: X(0), y: Y(b.y + b.h), w, h, outline: rect(w, h), fill: tint ? mix(tint, base, 0.16) : base, line: '#c5cfd8', weight: 0.0104, text: b.name, bold: true, size: 9, strip: HEAD }).xml)
+    const band = draw({ name: 'Swimlane', x: X(0), y: Y(b.y + b.h), w, h, outline: rect(w, h), fill: tint ? mix(tint, base, 0.16) : base, line: '#c5cfd8', weight: 0.0104, text: b.name, bold: true, size: 9, strip: HEAD })
+    if (b.id) laneShape.set(b.id, band.id)
+    laneXml.push(band.xml)
   })
 
   // steps next, so the links can name what they are glued to
@@ -552,27 +638,48 @@ export function toVsdx(file: ProcessFile): { bytes: Uint8Array; warnings: string
   const at = (id: string): Point | undefined => L.at.get(id)
   const steps = new Map<string, { id: number; name: string }>()
   const stepXml: string[] = []
+  // what the change log says about a step, once more as Shape Data, for programs that do not show comments
+  const notes = opts.notes ?? []
+  const noteLines = new Map<string, string[]>()
+  for (const note of notes) {
+    if (note.target.kind !== 'step' || !note.target.id) continue
+    const list = noteLines.get(note.target.id) ?? []
+    list.push(`${note.version}: ${note.text.replace(/\s+/g, ' ')}`)
+    noteLines.set(note.target.id, list)
+  }
+  const named = (ids: string[] | undefined) => (ids ?? []).map(roleName).join(', ')
   for (const n of file.nodes) {
     const p = at(n.id)
     if (!p) continue
     const w = NODE_W * IN
     const h = NODE_H * IN
     const raci = (l: Letter) => (n.raci?.[l] ?? []).map(roleName).join(', ')
-    const data: [string, string][] = [['Responsible', raci('R')], ['Accountable', raci('A')], ['Consulted', raci('C')], ['Informed', raci('I')], ['Description', n.description ?? ''], ['Time limit', n.sla ?? ''], ['Notes', n.notes ?? ''], ['Step ID', n.id]]
+    const kept = [...new Set((n.attachments ?? []).map((a) => platformLabel(platformOf(a))))].join(', ')
+    const hands = (n.handoffs ?? []).map((x) => `${x.label ? `${x.label}: ` : ''}${x.process}${x.step ? ` / ${x.step}` : ''}`).join('; ')
+    const data: [string, string][] = [
+      ['Responsible', raci('R')], ['Accountable', raci('A')], ['Consulted', raci('C')], ['Informed', raci('I')],
+      ['Description', n.description ?? ''], ['Time limit', n.sla ?? ''], ['Notes', n.notes ?? ''],
+      ['Kept in', kept], ['Can edit', named(n.access?.editors)], ['Can read', named(n.access?.readers)],
+      ['Process', n.subprocess?.process ?? ''], ['Process step', n.subprocess?.step ?? ''], ['Process file', n.subprocess?.path ?? ''],
+      ['Hands off to', hands],
+      ['Change notes', (noteLines.get(n.id) ?? []).join(' | ')],
+      ['Step ID', n.id],
+    ]
     const diamond: [number, number][] = [[w / 2, 0], [w, h / 2], [w / 2, h], [0, h / 2], [w / 2, 0]]
-    const round = n.type === 'start' || n.type === 'end' ? h / 2 : n.type === 'decision' ? 0 : 0.05
+    const round = n.type === 'start' || n.type === 'end' ? h / 2 : n.type === 'decision' || n.type === 'document' || n.type === 'process' ? 0 : 0.05
     const s = draw({
-      name: n.type === 'decision' ? 'Decision' : n.type === 'start' ? 'Start' : n.type === 'end' ? 'End' : 'Process',
+      name: n.type === 'decision' ? 'Decision' : n.type === 'start' ? 'Start' : n.type === 'end' ? 'End' : n.type === 'document' ? 'Document' : n.type === 'process' ? 'Subprocess' : 'Process',
       x: X(p.x),
       y: Y(p.y + NODE_H),
       w,
       h,
-      outline: n.type === 'decision' ? diamond : rect(w, h),
+      outline: n.type === 'decision' ? diamond : n.type === 'document' ? documentOutline(w, h) : n.type === 'process' ? subprocessOutline(w, h) : rect(w, h),
       fill: '#ffffff',
       weight: n.type === 'end' ? 0.03 : 0.0156,
       round,
       text: n.label || n.id,
       data,
+      links: (n.attachments ?? []).map((a) => ({ title: a.title, url: a.url })),
     })
     steps.set(n.id, s)
     stepXml.push(s.xml)
@@ -599,6 +706,7 @@ export function toVsdx(file: ProcessFile): { bytes: Uint8Array; warnings: string
     return { pts: [{ x: sx, y: sy }, { x: sx, y: my }, { x: tx, y: my }, { x: tx, y: ty }], mid: { x: (sx + tx) / 2, y: my } }
   }
   const wireXml: string[] = []
+  const wireShape = new Map<string, number>()
   const connects: string[] = []
   for (const e of file.edges) {
     const a = at(e.source)
@@ -609,10 +717,25 @@ export function toVsdx(file: ProcessFile): { bytes: Uint8Array; warnings: string
     const r = route(a, b)
     const w = wire({ from: from.name, to: to.name, pts: r.pts.map((p) => [X(p.x), Y(p.y)] as [number, number]), mid: [X(r.mid.x), Y(r.mid.y)], text: e.label ?? e.condition })
     wireXml.push(w.xml)
+    wireShape.set(e.id, w.id)
     connects.push(`<Connect FromSheet="${w.id}" FromCell="BeginX" FromPart="9" ToSheet="${from.id}" ToCell="PinX" ToPart="3"/>`)
     connects.push(`<Connect FromSheet="${w.id}" FromCell="EndX" FromPart="12" ToSheet="${to.id}" ToCell="PinX" ToPart="3"/>`)
   }
   const shapes = [...laneXml, ...wireXml, ...stepXml]
+
+  // the change-log notes, as the comments Visio shows under Review: on the shape a note is about, or on the page
+  const shapeFor = (t: ExportNote['target']): number | undefined => {
+    const id = t.id ?? ''
+    return t.kind === 'step' ? steps.get(id)?.id : t.kind === 'link' ? wireShape.get(id) : t.kind === 'lane' ? laneShape.get(id) : undefined
+  }
+  const newest = notes.reduce((m, n) => (n.at && n.at > m ? n.at : m), '')
+  const fallbackDate = opts.now ?? (newest || '2000-01-01T00:00:00Z')
+  const commentXml = notes.map((note, i) => {
+    const shape = shapeFor(note.target)
+    const head = `${note.version} · ${shape === undefined && note.subject ? `${note.subject}: ` : ''}${note.about}`
+    const date = stamp(note.at, fallbackDate)
+    return `<CommentEntry AuthorID="1" PageID="${PAGE_ID}"${shape === undefined ? '' : ` ShapeID="${shape}"`} Date="${date}" EditDate="${date}" Done="0" CommentID="${i + 1}">${esc(clean(`${head}\n${note.text}`))}</CommentEntry>`
+  })
 
   const pageW = L.width * IN + M * 2
   const pageH = L.height * IN + M * 2
@@ -620,22 +743,24 @@ export function toVsdx(file: ProcessFile): { bytes: Uint8Array; warnings: string
   const override = (part: string, type: string) => `<Override PartName="${part}" ContentType="${type}"/>`
   const rels = (...items: [string, string, string][]) => `${PROLOG}<Relationships xmlns="${PKG}">${items.map(([id, type, target]) => `<Relationship Id="${id}" Type="${type}" Target="${target}"/>`).join('')}</Relationships>`
   const parts: Record<string, string> = {
-    '[Content_Types].xml': `${PROLOG}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${override('/visio/document.xml', `${CT}.drawing.main+xml`)}${override('/visio/masters/masters.xml', `${CT}.masters+xml`)}${override('/visio/masters/master1.xml', `${CT}.master+xml`)}${override('/visio/pages/pages.xml', `${CT}.pages+xml`)}${override('/visio/pages/page1.xml', `${CT}.page+xml`)}</Types>`,
+    '[Content_Types].xml': `${PROLOG}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${override('/visio/document.xml', `${CT}.drawing.main+xml`)}${override('/visio/masters/masters.xml', `${CT}.masters+xml`)}${override('/visio/masters/master1.xml', `${CT}.master+xml`)}${override('/visio/pages/pages.xml', `${CT}.pages+xml`)}${override('/visio/pages/page1.xml', `${CT}.page+xml`)}${commentXml.length ? override('/visio/comments.xml', `${CT}.comments+xml`) : ''}</Types>`,
     '_rels/.rels': rels(['rId1', `${REL}/document`, 'visio/document.xml']),
     'visio/document.xml': `${PROLOG}<VisioDocument ${NS}><DocumentSettings TopPage="0" DefaultTextStyle="0" DefaultLineStyle="0" DefaultFillStyle="0"><GlueSettings>9</GlueSettings><SnapSettings>65847</SnapSettings><SnapExtensions>34</SnapExtensions><SnapAngles/><DynamicGridEnabled>1</DynamicGridEnabled><ProtectStyles>0</ProtectStyles><ProtectShapes>0</ProtectShapes><ProtectMasters>0</ProtectMasters><ProtectBkgnds>0</ProtectBkgnds></DocumentSettings><StyleSheets><StyleSheet ID="0" Name="No Style" NameU="No Style"><Cell N="EnableLineProps" V="1"/><Cell N="EnableFillProps" V="1"/><Cell N="EnableTextProps" V="1"/><Cell N="HideForApply" V="0"/><Cell N="LineWeight" V="0.01041666666666667"/><Cell N="LineColor" V="0"/><Cell N="LinePattern" V="1"/><Cell N="FillForegnd" V="1"/><Cell N="FillPattern" V="1"/></StyleSheet></StyleSheets></VisioDocument>`,
-    'visio/_rels/document.xml.rels': rels(['rId1', `${REL}/masters`, 'masters/masters.xml'], ['rId2', `${REL}/pages`, 'pages/pages.xml']),
+    'visio/_rels/document.xml.rels': rels(['rId1', `${REL}/masters`, 'masters/masters.xml'], ['rId2', `${REL}/pages`, 'pages/pages.xml'], ...(commentXml.length ? [['rId3', `${REL}/comments`, 'comments.xml'] as [string, string, string]] : [])),
     'visio/masters/masters.xml': `${PROLOG}<Masters ${NS}><Master ID="2" NameU="Dynamic connector" IsCustomNameU="1" Name="Dynamic connector" IsCustomName="1" Prompt="This connector automatically routes between the shapes it connects." IconSize="1" AlignName="2" MatchByName="1" IconUpdate="0" UniqueID="{002A9508-0000-0000-8E40-00608CF305B2}" BaseID="{F7290A45-E3AD-11D2-AE4F-006008C9F5A9}" PatternFlags="0" Hidden="0" MasterType="0"><PageSheet LineStyle="0" FillStyle="0" TextStyle="0"><Cell N="PageWidth" V="3.93701"/><Cell N="PageHeight" V="3.93701"/><Cell N="PageScale" V="1"/><Cell N="DrawingScale" V="1"/>${LAYER}</PageSheet><Rel r:id="rId1"/></Master></Masters>`,
     'visio/masters/_rels/masters.xml.rels': rels(['rId1', `${REL}/master`, 'master1.xml']),
     'visio/masters/master1.xml': `${PROLOG}<MasterContents ${NS}><Shapes>${CONNECTOR_MASTER}</Shapes></MasterContents>`,
-    'visio/pages/pages.xml': `${PROLOG}<Pages ${NS}><Page ID="0" Name="${esc(clean(file.name ?? 'Process')).slice(0, 31) || 'Process'}" NameU="Page-1" ViewScale="-1"><PageSheet LineStyle="0" FillStyle="0" TextStyle="0"><Cell N="PageWidth" V="${f(pageW)}"/><Cell N="PageHeight" V="${f(pageH)}"/><Cell N="PageScale" V="1"/><Cell N="DrawingScale" V="1"/>${LAYER}</PageSheet><Rel r:id="rId1"/></Page></Pages>`,
+    'visio/pages/pages.xml': `${PROLOG}<Pages ${NS}><Page ID="${PAGE_ID}" Name="${esc(clean(file.name ?? 'Process')).slice(0, 31) || 'Process'}" NameU="Page-1" ViewScale="-1"><PageSheet LineStyle="0" FillStyle="0" TextStyle="0"><Cell N="PageWidth" V="${f(pageW)}"/><Cell N="PageHeight" V="${f(pageH)}"/><Cell N="PageScale" V="1"/><Cell N="DrawingScale" V="1"/>${LAYER}</PageSheet><Rel r:id="rId1"/></Page></Pages>`,
     'visio/pages/_rels/pages.xml.rels': rels(['rId1', `${REL}/page`, 'page1.xml']),
     'visio/pages/_rels/page1.xml.rels': rels(['rId1', `${REL}/master`, '../masters/master1.xml']),
     'visio/pages/page1.xml': `${PROLOG}<PageContents ${NS}><Shapes>${shapes.join('')}</Shapes>${connects.length ? `<Connects>${connects.join('')}</Connects>` : ''}</PageContents>`,
   }
+  if (commentXml.length) {
+    parts['visio/comments.xml'] = `${PROLOG}<Comments ${NS} ShowCommentTags="1"><AuthorList><AuthorEntry ID="1" Name="${COMMENT_AUTHOR.name}" Initials="${COMMENT_AUTHOR.initials}"/></AuthorList><CommentList>${commentXml.join('')}</CommentList></Comments>`
+  }
   const files: Record<string, Uint8Array> = {}
   for (const [name, xml] of Object.entries(parts)) files[name] = strToU8(xml)
-  return {
-    bytes: zipSync(files, { level: 6, mtime: Date.UTC(2000, 0, 1) }),
-    warnings: ['Not yet tried in Visio itself. If a file does not open, tell me what Visio says.'],
-  }
+  const warnings = ['Not yet tried in Visio itself. If a file does not open, tell me what Visio says.']
+  if (commentXml.length) warnings.push(`${commentXml.length === 1 ? 'One change-log note is' : `${commentXml.length} change-log notes are`} in the drawing as comments (in Visio: Review, then Show Comments). Each says which version it is from.`)
+  return { bytes: zipSync(files, { level: 6, mtime: Date.UTC(2000, 0, 1) }), warnings }
 }

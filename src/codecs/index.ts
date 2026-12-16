@@ -10,7 +10,7 @@ import { toSvg, type SvgOptions } from './svg'
 
 export type { ImportResult } from './csv'
 export { markdownTables } from './markdown'
-export { VSDX_MIME, fromVsdx, isOldVisioName, isVisioName, toVsdx } from './vsdx'
+export { VSDX_MIME, fromVsdx, isOldVisioName, isVisioName, toVsdx, type VsdxOptions } from './vsdx'
 
 export type ImportFormat = 'json' | 'markdown' | 'mermaid' | 'csv'
 export type ExportFormat = 'json' | 'report' | 'markdown' | 'mermaid' | 'csv' | 'board' | 'vsdx' | 'svg' | 'png'
