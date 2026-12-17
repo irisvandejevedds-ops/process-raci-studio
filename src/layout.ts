@@ -1,5 +1,6 @@
 // Where steps and lanes sit on the canvas. File positions are relative to the step's lane.
-import type { Point, ProcessFile, Step } from './types'
+import { entryFor } from './legend'
+import { drawnShape, type Point, type ProcessFile, type Step } from './types'
 
 export const LABEL_W = 40
 export const LANE_H = 160 // minimum lane height
@@ -21,6 +22,42 @@ export interface Layout {
   height: number
   /** blocks that are not the usual size: a group is a frame around its members */
   size: Map<string, { w: number; h: number }>
+  /** blocks of a kind that grows to fit its text: their size, from the top-left corner they already have */
+  grow: Map<string, { w: number; h: number }>
+}
+
+/** How many lines a name takes at a text size, in a space this wide. */
+export function wrapLines(text: string, size: number, width: number): number {
+  const room = Math.max(1, Math.floor(width / (size * 0.55)))
+  let count = 1
+  let used = 0
+  for (const word of text.split(/\s+/)) {
+    const need = used ? used + 1 + word.length : word.length
+    if (need <= room) used = need
+    else {
+      if (used) count++
+      count += Math.ceil(word.length / room) - 1
+      used = word.length % room || room
+    }
+  }
+  return count
+}
+
+/** The text size growing blocks are made for. Slightly roomy when the diagram's own size is smaller. */
+export const GROW_TEXT = 14
+
+/** The smallest block, no more than about twice the usual width, that shows the whole name. Never smaller than the usual block. */
+export function grownSize(label: string, diamond: boolean, detail: boolean): { w: number; h: number } {
+  const pad = diamond ? 56 : 16
+  const tall = (w: number) => Math.ceil(wrapLines(label || ' ', GROW_TEXT, w - pad) * GROW_TEXT * 1.25 + (diamond ? 22 : 12) + (detail ? 14 : 0))
+  let best = { w: NODE_W, h: Math.max(NODE_H, tall(NODE_W)) }
+  for (let w = NODE_W; w <= NODE_W * 2; w += 12) {
+    const h = Math.max(NODE_H, tall(w), diamond ? Math.round(w * 0.46) : 0)
+    best = { w, h }
+    // wide enough once the block is no taller than a little over the usual height
+    if (h <= NODE_H * 1.3) break
+  }
+  return best
 }
 
 /**
@@ -161,11 +198,20 @@ export function layout(file: ProcessFile): Layout {
     rel.set(n.id, { x: PAD + (col.get(n.id) ?? 0) * COL_W, y })
   }
 
+  // blocks that grow need lanes tall enough for them
+  const growH = new Map<string, number>()
+  if (file.legend?.some((l) => l.grow)) {
+    for (const n of file.nodes) {
+      if (n.metadata?.kind === 'group' || !n.label) continue
+      const entry = entryFor(file, n)
+      if (entry >= 0 && file.legend![entry]?.grow) growH.set(n.id, grownSize(n.label, drawnShape(n) === 'decision', !!n.raci || n.type === 'document').h)
+    }
+  }
   const bands: Band[] = []
   if (hasLanes) {
     const count = lanes.length + (file.nodes.some((n) => bandOf(n) === lanes.length) ? 1 : 0)
     const heights: number[] = Array(count).fill(LANE_H)
-    for (const n of file.nodes) heights[bandOf(n)] = Math.max(heights[bandOf(n)], rel.get(n.id)!.y + NODE_H + LANE_PAD)
+    for (const n of file.nodes) heights[bandOf(n)] = Math.max(heights[bandOf(n)], rel.get(n.id)!.y + (growH.get(n.id) ?? NODE_H) + LANE_PAD)
     let y = 0
     for (let i = 0; i < count; i++) {
       bands.push({ id: lanes[i]?.id, name: lanes[i]?.name ?? 'No lane', y, h: heights[i], index: i })
@@ -187,10 +233,20 @@ export function layout(file: ProcessFile): Layout {
     at.set(g.id, { x, y })
     size.set(g.id, { w: Math.max(...members.map((p) => p.x)) + NODE_W + 14 - x, h: Math.max(...members.map((p) => p.y)) + NODE_H + 14 - y })
   }
-  const right = Math.max(0, ...[...at.values()].map((p) => p.x))
+  const grow = new Map<string, { w: number; h: number }>()
+  if (file.legend?.some((l) => l.grow)) {
+    file.nodes.forEach((n) => {
+      if (n.metadata?.kind === 'group' || !n.label) return
+      const entry = entryFor(file, n)
+      if (entry < 0 || !file.legend![entry]?.grow) return
+      const g = grownSize(n.label, drawnShape(n) === 'decision', !!n.raci || n.type === 'document')
+      if (g.w > NODE_W || g.h > NODE_H) grow.set(n.id, g)
+    })
+  }
+  const right = Math.max(0, ...[...at].map(([id, p]) => p.x + (grow.get(id)?.w ?? NODE_W) - NODE_W))
   const bottom = Math.max(0, ...[...at.values()].map((p) => p.y))
   const height = hasLanes ? bands[bands.length - 1].y + bands[bands.length - 1].h : bottom + NODE_H + PAD * 2
-  return { bands, rel, at, size, width: Math.max(600, right + NODE_W + 40), height }
+  return { bands, rel, at, size, grow, width: Math.max(600, right + NODE_W + 40), height }
 }
 
 /** The band a canvas y coordinate falls in (clamped to the first or last band). */

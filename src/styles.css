@@ -287,6 +287,12 @@ dialog.dlg[open] { display: flex; }
 .step.decision.active { box-shadow: none; }
 .step.decision.active polygon { stroke: var(--accent); stroke-width: 2.6; }
 .step.dim { opacity: 0.32; }
+/* a halo in the block's own colour behind the text, so words that spill past the edge stay readable over the lane */
+.step { --halo: var(--surface); }
+.step.tinted { --halo: var(--tint); }
+.step-label, .step-detail { text-shadow: 0 0 2px var(--halo), 0 0 3px var(--halo), 0 0 4px var(--halo), 0 0 6px var(--halo), 0 0 9px var(--halo), 0 0 14px var(--halo), 0 0 20px var(--halo); }
+.step.grown .step-label { -webkit-line-clamp: unset; display: block; overflow: visible; }
+.grow-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 0.8rem; white-space: nowrap; color: var(--muted); }
 .step-label { position: relative; z-index: 1; display: -webkit-box; -webkit-line-clamp: var(--block-lines, 3); -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; max-width: 100%; }
 .step:has(.step-detail) .step-label { -webkit-line-clamp: var(--block-lines-detail, 2); }
 .step-detail { position: relative; z-index: 1; max-width: 100%; font-size: 10.5px; line-height: 1.2; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -699,7 +705,7 @@ dialog.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
 .step.look-subprocess { border-left-width: 5px; border-right-width: 5px; border-left-style: double; border-right-style: double; }
 .step.look-database { border-radius: 26px / 10px; }
 .step.look-document { border-radius: 4px 4px 22px 4px; }
-.legend-edit .legend-row { display: grid; grid-template-columns: 18px 40px 1fr auto auto auto; gap: 6px; margin-bottom: 6px; align-items: center; }
+.legend-edit .legend-row { display: grid; grid-template-columns: 18px 40px 1fr auto auto auto auto; gap: 6px; margin-bottom: 6px; align-items: center; }
 .legend-edit input[type='color'] { width: 36px; height: 30px; padding: 2px; }
 .signers .signer-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; margin-bottom: 6px; align-items: center; }
 

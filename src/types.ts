@@ -61,7 +61,7 @@ export interface Link {
 export const SHAPES = ['task', 'subprocess', 'decision', 'terminator', 'document', 'database', 'note', 'group'] as const
 export type ShapeKind = (typeof SHAPES)[number]
 /** One entry of the drawing's key: what a shape and colour stand for. */
-export interface LegendItem { label: string; shape: ShapeKind; color?: string; /** kept, but not drawn */ off?: boolean; /** ties blocks to this entry, once it has been edited */ id?: string }
+export interface LegendItem { label: string; shape: ShapeKind; color?: string; /** kept, but not drawn */ off?: boolean; /** ties blocks to this entry, once it has been edited */ id?: string; /** blocks of this kind grow to show their whole name */ grow?: boolean }
 /** How a step is drawn when it differs from the plain shape for its type (kept in the step's `metadata.look`). */
 export interface Look { shape?: ShapeKind; color?: string; /** the id of the legend entry it follows */ entry?: string }
 export const lookOf = (s: Step): Look => (s.metadata?.look ?? {}) as Look

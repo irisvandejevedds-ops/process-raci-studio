@@ -96,6 +96,8 @@ interface StepData extends Record<string, unknown> {
   opensName?: string
   openable?: boolean
   look?: Look
+  /** the size of a block that has grown to fit its name */
+  grown?: { w: number; h: number }
   tip: string
 }
 
@@ -104,7 +106,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
   const diamond = data.look?.shape ? data.look.shape === 'decision' : data.kind === 'decision'
   const kind = diamond ? 'decision' : data.kind === 'decision' ? 'task' : data.kind.startsWith('x-') ? 'custom' : data.kind
   return (
-    <div className={`step ${kind}${data.active ? ' active' : ''}${data.grouped ? ' grouped' : ''}${data.issue ? ' warn' : ''}${data.dim ? ' dim' : ''}${data.look?.color ? ' tinted' : ''}${data.look?.shape ? ` look-${data.look.shape}` : ''}`} style={data.look?.color ? ({ '--tint': data.look.color } as React.CSSProperties) : undefined} title={data.tip}>
+    <div className={`step ${kind}${data.active ? ' active' : ''}${data.grouped ? ' grouped' : ''}${data.issue ? ' warn' : ''}${data.dim ? ' dim' : ''}${data.look?.color ? ' tinted' : ''}${data.look?.shape ? ` look-${data.look.shape}` : ''}${data.grown ? ' grown' : ''}`} style={{ ...(data.look?.color ? { '--tint': data.look.color } : {}), ...(data.grown ? { width: data.grown.w, height: data.grown.h } : {}) } as React.CSSProperties} title={data.tip}>
       {diamond && (
         <svg className="shape" viewBox="0 0 136 58" preserveAspectRatio="none" aria-hidden="true">
           <polygon points="68,1.5 134.5,29 68,56.5 1.5,29" />
@@ -280,8 +282,10 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined, routed: Map
       tip,
     }
     const frame = L.size.get(s.id)
-    const w = frame?.w ?? NODE_W
-    const h = frame?.h ?? NODE_H
+    const grown = L.grow.get(s.id)
+    const w = frame?.w ?? grown?.w ?? NODE_W
+    const h = frame?.h ?? grown?.h ?? NODE_H
+    data.grown = grown ? { w, h } : undefined
     return {
       id: s.id,
       type: 'step',
@@ -302,7 +306,7 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined, routed: Map
     // a frame counts as a block at its middle when choosing which sides a line uses
     const middle = (id: string) => {
       const p = L.at.get(id)
-      const f = L.size.get(id)
+      const f = L.size.get(id) ?? L.grow.get(id)
       return p && f ? { x: p.x + (f.w - NODE_W) / 2, y: p.y + (f.h - NODE_H) / 2 } : p
     }
     const a = middle(e.source)

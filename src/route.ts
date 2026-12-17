@@ -237,7 +237,8 @@ export function routes(file: ProcessFile): Map<string, Point[]> {
   const boxes = new Map<string, Box>(file.nodes.map((n) => {
     const p = L.at.get(n.id)!
     const f = L.size.get(n.id)
-    return [n.id, { x: p.x, y: p.y, w: f?.w ?? NODE_W, h: f?.h ?? NODE_H, diamond: drawnShape(n) === 'decision', frame: !!f }]
+    const g = L.grow.get(n.id)
+    return [n.id, { x: p.x, y: p.y, w: f?.w ?? g?.w ?? NODE_W, h: f?.h ?? g?.h ?? NODE_H, diamond: drawnShape(n) === 'decision', frame: !!f }]
   }))
   const out = new Map<string, Point[]>()
   const span = (e: { source: string; target: string }) => {
