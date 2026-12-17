@@ -1,6 +1,6 @@
 // Details of the selected step or link.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { STEP_TYPES, addLink, changeLane, changeLanes, deleteLink, lettersFor, reverseLink, setLetterOn, setStepType, toggleLetter, updateLink, updateStep, type Link, type ProcessFile, type Step } from '../model'
+import { STEP_TYPES, addLink, changeLane, changeLanes, deleteLink, lettersFor, reverseLink, setVia, setLetterOn, setStepType, toggleLetter, ungroup, updateLink, updateStep, type Link, type ProcessFile, type Step } from '../model'
 import type { Issue } from '../validate'
 import type { Selection } from './Canvas'
 import { CommentThread } from './Comments'
@@ -9,6 +9,7 @@ import { LETTER_NAMES, LETTER_ORDER } from './Matrix'
 import { plural } from './kit'
 import { RoleChips } from './Records'
 import { FieldGuide } from './StepFacts'
+import { StylePicker } from './Style'
 import { LinkText } from './Records'
 
 interface Common {
@@ -39,6 +40,7 @@ export function Editor(props: Common & Focus & {
   onDuplicate(id: string): void
   onAddAfter(id: string): void
   onSetup(): void
+  onSelectMembers(id: string): void
 }) {
   const { file, selection } = props
   if (selection?.kind === 'step') {
@@ -72,6 +74,7 @@ export function GroupEditor(props: {
   onPick(id: string): void
   onDelete(): void
   onClear(): void
+  onGroupThem(): void
 }) {
   const { file } = props
   const steps = props.ids.map((id) => file.nodes.find((n) => n.id === id)).filter((s): s is Step => !!s)
@@ -86,6 +89,10 @@ export function GroupEditor(props: {
         <button className="btn small" onClick={props.onClear}>Deselect</button>
         <button className="icon-btn danger" title={`Delete these ${steps.length} steps (Delete)`} aria-label={`Delete ${steps.length} steps`} onClick={props.onDelete}><Icon name="trash" /></button>
       </div>
+      <div className="row-actions">
+        <button className="btn small" title="Draw a frame round them (Ctrl+G)" onClick={props.onGroupThem}>Group them</button>
+      </div>
+      <StylePicker file={file} steps={steps} onEdit={props.onEdit} />
       <ul className="group-list" aria-label="Selected steps">
         {steps.map((s) => (
           <li key={s.id}>
@@ -146,6 +153,7 @@ function StepEditor(props: Common & Focus & {
   onDuplicate(id: string): void
   onAddAfter(id: string): void
   onSetup(): void
+  onSelectMembers(id: string): void
 }) {
   const { file, step } = props
   const name = useRef<HTMLInputElement>(null)
@@ -168,7 +176,7 @@ function StepEditor(props: Common & Focus & {
   const targets = file.nodes.filter((n) => n.id !== step.id && !linked.has(n.id))
   const types = STEP_TYPES.includes(step.type as never) ? [...STEP_TYPES] : [...STEP_TYPES, step.type]
   const isDoc = step.type === 'document'
-  const showRaci = step.type !== 'start' && step.type !== 'end' && !isDoc
+  const showRaci = step.type !== 'start' && step.type !== 'end' && !isDoc && step.metadata?.kind !== 'group'
   const rec = step.record ?? {}
   const setRec = (patch: Partial<NonNullable<Step['record']>>) => change((s) => {
     const next = { ...s.record, ...patch }
@@ -208,12 +216,12 @@ function StepEditor(props: Common & Focus & {
       )}
 
       <div className="row2">
-        <label className="field">
+        {step.metadata?.kind !== 'group' && <label className="field">
           <span>Type</span>
           <select id="f-type" value={step.type} onChange={(e) => props.onEdit((f) => setStepType(f, step.id, e.target.value))}>
             {types.map((t) => <option key={t} value={t}>{TYPE_LABEL[t] ?? t}</option>)}
           </select>
-        </label>
+        </label>}
         {!!file.lanes?.length && (
           <label className="field">
             <span>Lane</span>
@@ -224,6 +232,27 @@ function StepEditor(props: Common & Focus & {
           </label>
         )}
       </div>
+
+      <StylePicker file={file} steps={[step]} onEdit={props.onEdit} />
+
+      {step.metadata?.kind === 'group' ? (
+        <div className="row-actions">
+          <button className="btn small" onClick={() => props.onSelectMembers(step.id)}>Select its {plural(file.nodes.filter((n) => n.metadata?.group === step.id).length, 'step')}</button>
+          <button className="btn small" onClick={() => props.onEdit((f) => ungroup(f, step.id))}>Ungroup</button>
+        </div>
+      ) : file.nodes.some((n) => n.metadata?.kind === 'group') && (
+        <label className="field">
+          <span>Group</span>
+          <select id="f-group" value={(step.metadata?.group as string | undefined) ?? ''} onChange={(e) => change((s) => {
+            const { group: _old, ...rest } = s.metadata ?? {}
+            const metadata = e.target.value ? { ...rest, group: e.target.value } : rest
+            return { ...s, metadata: Object.keys(metadata).length ? metadata : undefined }
+          }, 'group')}>
+            <option value="">None</option>
+            {file.nodes.filter((n) => n.metadata?.kind === 'group').map((g) => <option key={g.id} value={g.id}>{g.label || g.id}</option>)}
+          </select>
+        </label>
+      )}
 
       {showRaci && (
         <fieldset>
@@ -396,6 +425,7 @@ function LinkEditor(props: Common & Focus & { link: Link; onDelete(sel: NonNulla
       </datalist>
       <div className="row-actions">
         <button className="btn small" onClick={() => props.onEdit((f) => reverseLink(f, link.id))}><Icon name="swap" size={14} /> Reverse direction</button>
+        {!!link.metadata?.via && <button className="btn small" onClick={() => props.onEdit((f) => setVia(f, link.id, undefined))}>Trace automatically</button>}
       </div>
       <CommentThread file={file} target={{ kind: 'link', id: link.id }} list={link.comments ?? []} onEdit={props.onEdit} />
     </div>

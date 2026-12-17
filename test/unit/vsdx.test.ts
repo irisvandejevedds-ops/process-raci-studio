@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { strToU8, unzipSync, zipSync } from 'fflate'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import sample from '../../src/sample.raci.json'
 import { tidy, type ProcessFile } from '../../src/model'
 import { fromRaciCsv } from '../../src/codecs/csv'
-import { fromVsdx, toVsdx } from '../../src/codecs/vsdx'
+import { fromVsdx, toVsdx, toVsdxSet, vsdxPages } from '../../src/codecs/vsdx'
 import { kid, kids, parseXml } from '../../src/codecs/xml'
 
 const base = (): ProcessFile => tidy(JSON.parse(JSON.stringify(sample)) as ProcessFile)
@@ -99,7 +99,7 @@ test('a cross-functional flowchart from Visio: lanes from the swimlane shapes, s
     ${box(12, 2, 6.5, 4.5, 'Approved?')}
     ${box(13, 1, 6.5, 1.5, 'Review terms', data([['Responsible', 'Counsel, Paralegal']]))}
     ${box(14, 5, 9, 4.5, 'Done')}
-    ${line(20, 10, 11)}${line(21, 11, 12)}${line(22, 12, 14, 'Yes')}${line(23, 12, 13, 'Needs review')}${line(24, 12, 13, '', { BeginArrow: 13, EndArrow: 0 })}${line(25, 0, 0)}
+    ${line(20, 10, 11)}${line(21, 11, 12)}${line(22, 12, 14, 'Yes')}${line(23, 12, 13, 'Needs review')}${line(24, 12, 13, '', { BeginArrow: 13, EndArrow: 0 })}${line(25, 0, 0, '', { BeginX: 20, EndX: 22 })}
   </Shapes><Connects>
     <Connect FromSheet="20" FromCell="BeginX" FromPart="9" ToSheet="10" ToCell="PinX" ToPart="3"/><Connect FromSheet="20" FromCell="EndX" FromPart="12" ToSheet="11" ToCell="PinX" ToPart="3"/>
     <Connect FromSheet="21" FromCell="BeginX" FromPart="9" ToSheet="11" ToCell="PinX" ToPart="3"/><Connect FromSheet="21" FromCell="EndX" FromPart="12" ToSheet="12" ToCell="PinX" ToPart="3"/>
@@ -257,3 +257,37 @@ test('awkward text survives a trip through a drawing', () => {
   assert.equal(m.label, 'Pay "A&B" <now> ’x’')
   assert.equal(m.notes, 'Line one Line <two> & more')
 })
+
+test('a line that is not glued is joined by where it sits, and several processes become several pages', () => {
+  const a: ProcessFile = {
+    schemaVersion: 1, id: 'a', name: 'First', title: '01 First process', roles: [],
+    legend: [{ label: 'Core Process', shape: 'subprocess', color: '#b7dd79' }, { label: 'Database', shape: 'database' }],
+    metadata: { drawing: { page: '01 First' } },
+    nodes: [
+      { id: 'x', type: 'task', label: 'Collect', metadata: { box: { x: 1, y: 3, w: 2, h: 1 }, look: { shape: 'subprocess', color: '#b7dd79' } } },
+      { id: 'y', type: 'task', label: 'File', metadata: { box: { x: 6, y: 3, w: 2, h: 1 } } },
+    ],
+    edges: [{ id: 'e1', source: 'x', target: 'y' }],
+  }
+  const b: ProcessFile = { schemaVersion: 1, id: 'b', name: 'Second', roles: [], nodes: [{ id: 'z', type: 'task', label: 'Alone' }], edges: [] }
+  const { bytes } = toVsdxSet([a, b])
+  const pages = vsdxPages(bytes)
+  assert.deepEqual(pages.map((p) => p.name), ['01 First', 'Second'])
+  // forget the glue: the line still touches both boxes
+  const loose = drawingLinks(bytes)
+  assert.deepEqual(loose, [['Collect', 'File']])
+  const back = fromVsdx(bytes, 'First', { page: 0 }).file
+  assert.equal(back.title, '01 First process')
+  assert.deepEqual(back.legend, a.legend)
+  assert.deepEqual(back.nodes.map((n) => n.label), ['Collect', 'File'])
+  assert.deepEqual(back.nodes[0].metadata?.look, { shape: 'subprocess', color: '#b7dd79' })
+})
+
+/** The links of the first page once every Connect record is thrown away. */
+function drawingLinks(bytes: Uint8Array): string[][] {
+  const parts = unzipSync(bytes)
+  parts['visio/pages/page1.xml'] = strToU8(strFromU8(parts['visio/pages/page1.xml']!).replace(/<Connects>.*<\/Connects>/, ''))
+  const { file } = fromVsdx(zipSync(parts), 'x', { page: 0 })
+  const name = (id: string) => file.nodes.find((n) => n.id === id)!.label
+  return file.edges.map((e) => [name(e.source), name(e.target)])
+}

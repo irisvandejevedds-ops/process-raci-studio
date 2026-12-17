@@ -26,6 +26,24 @@
     "name": {
       "type": "string"
     },
+    "title": {
+      "type": "string",
+      "description": "The heading shown on the diagram and on exported drawings."
+    },
+    "legend": {
+      "type": "array",
+      "description": "The drawing's key: what each shape and colour stands for.",
+      "items": {
+        "type": "object",
+        "required": ["label", "shape"],
+        "additionalProperties": false,
+        "properties": {
+          "label": { "type": "string" },
+          "shape": { "enum": ["task", "subprocess", "decision", "terminator", "document", "database", "note", "group"] },
+          "color": { "type": "string" }
+        }
+      }
+    },
     "description": {
       "type": "string",
       "description": "A sentence or two about what the process is for."

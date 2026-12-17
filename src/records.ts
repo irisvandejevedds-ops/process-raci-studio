@@ -9,6 +9,8 @@ export interface RecordRow {
   step: string
   name: string
   lane?: string
+  location: string
+  kind: string
   description: string
   responsible: string[]
   readers: string[]
@@ -30,6 +32,8 @@ export function recordsOf(files: { path?: string; file: ProcessFile }[]): Record
       step: s.id,
       name: s.label || s.id,
       lane: file.lanes?.find((l) => l.id === s.lane)?.name,
+      location: String(s.metadata?.location ?? '') || (file.lanes?.find((l) => l.id === s.lane)?.name ?? ''),
+      kind: String(s.metadata?.kind ?? 'document').replace(/-/g, ' '),
       description: s.description ?? '',
       responsible: names(s.record?.responsible),
       readers: names(s.record?.readers),

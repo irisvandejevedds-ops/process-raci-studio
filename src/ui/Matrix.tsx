@@ -39,7 +39,7 @@ export function Matrix(props: {
   }, [all, q, only, problems, file])
 
   useEffect(() => {
-    if (selected) table.current?.querySelector(`[data-row="${CSS.escape(selected)}"]`)?.scrollIntoView({ block: 'nearest' })
+    if (selected) table.current?.querySelector(`[data-row="${CSS.escape(selected)}"]`)?.scrollIntoView({ block: 'center' })
   }, [selected])
 
   const change = (step: string, role: string, fn: (l: Letter[]) => Letter[]) =>

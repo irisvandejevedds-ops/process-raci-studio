@@ -16,7 +16,11 @@ export interface ReportOptions {
   signoff?: boolean
   /** who signs: the accountable roles, or every role that takes part */
   signers?: 'accountable' | 'all'
+  /** name the signers yourself; when given, these are the signature lines and `signers` is not used */
+  people?: Signer[]
 }
+
+export interface Signer { title: string; name: string }
 
 /** A short fingerprint of the process, so a signed copy can be matched to the exact version that was approved. */
 export function fingerprint(file: ProcessFile): string {
@@ -32,11 +36,19 @@ export function fingerprint(file: ProcessFile): string {
   return ((h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0')).toUpperCase()
 }
 
-function signoff(file: ProcessFile, who: 'accountable' | 'all', date?: string): string {
+/** The roles that would sign, before anyone edits the list. */
+export function signingRoles(file: ProcessFile, who: 'accountable' | 'all'): Signer[] {
   const steps = flowOrder(file).filter(hasRaci)
-  const signers = file.roles.filter((r) => steps.some((s) => (who === 'all' ? ORDER : (['A'] as Letter[])).some((l) => s.raci?.[l]?.includes(r.id))))
+  return file.roles
+    .filter((r) => steps.some((s) => (who === 'all' ? ORDER : (['A'] as Letter[])).some((l) => s.raci?.[l]?.includes(r.id))))
+    .map((r) => ({ title: r.name, name: '' }))
+}
+
+function signoff(file: ProcessFile, who: 'accountable' | 'all', date?: string, people?: Signer[]): string {
+  const department = new Map(file.roles.map((r) => [r.name, r.department]))
+  const signers = people ?? signingRoles(file, who)
   const rows = signers.length
-    ? signers.map((r) => `<tr><th scope="row">${esc(r.name)}${r.department ? `<small>${esc(r.department)}</small>` : ''}</th><td></td><td></td><td></td></tr>`).join('\n')
+    ? signers.map((p) => `<tr><th scope="row">${esc(p.title)}${department.get(p.title) ? `<small>${esc(department.get(p.title))}</small>` : ''}</th><td>${esc(p.name)}</td><td></td><td></td></tr>`).join('\n')
     : '<tr><th scope="row">&nbsp;</th><td></td><td></td><td></td></tr>'
   return `<section class="signoff">
 <h2>Approval</h2>
@@ -172,7 +184,7 @@ export function toReport(file: ProcessFile, opts: ReportOptions = {}): ExportRes
     '</head>',
     '<body>',
     '<main>',
-    `<h1>${esc(name)}</h1>`,
+    `<h1>${esc(file.title || name)}</h1>`,
   ]
   if (file.description) parts.push(`<p class="lead">${para(file.description)}</p>`)
   parts.push(`<p class="meta">${facts.join(' · ')}</p>`)
@@ -191,7 +203,7 @@ export function toReport(file: ProcessFile, opts: ReportOptions = {}): ExportRes
     parts.push('<h2>Steps</h2>')
     parts.push(details(file, laneName))
   }
-  if (opts.signoff) parts.push(signoff(file, opts.signers ?? 'accountable', opts.date))
+  if (opts.signoff) parts.push(signoff(file, opts.signers ?? 'accountable', opts.date, opts.people))
   parts.push('</main>', '</body>', '</html>', '')
   return { text: parts.join('\n'), warnings: [] }
 }

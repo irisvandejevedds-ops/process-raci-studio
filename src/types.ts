@@ -57,11 +57,24 @@ export interface Link {
   comments?: Comment[]
   metadata?: Record<string, unknown>
 }
+/** The shapes a legend can explain, which are also the shapes a step can be drawn as in an exported drawing. */
+export const SHAPES = ['task', 'subprocess', 'decision', 'terminator', 'document', 'database', 'note', 'group'] as const
+export type ShapeKind = (typeof SHAPES)[number]
+/** One entry of the drawing's key: what a shape and colour stand for. */
+export interface LegendItem { label: string; shape: ShapeKind; color?: string; /** kept, but not drawn */ off?: boolean; /** ties blocks to this entry, once it has been edited */ id?: string }
+/** How a step is drawn when it differs from the plain shape for its type (kept in the step's `metadata.look`). */
+export interface Look { shape?: ShapeKind; color?: string; /** the id of the legend entry it follows */ entry?: string }
+export const lookOf = (s: Step): Look => (s.metadata?.look ?? {}) as Look
+/** The shape a step is drawn as: the one chosen for it, or else a diamond for a decision. */
+export const drawnShape = (s: Step): ShapeKind | undefined => lookOf(s).shape ?? (s.type === 'decision' ? 'decision' : undefined)
 export interface ProcessFile {
   schemaVersion: 1
   id: string
   name?: string
   description?: string
+  /** the heading shown on the diagram and on exported drawings */
+  title?: string
+  legend?: LegendItem[]
   roles: Role[]
   lanes?: Lane[]
   nodes: Step[]
@@ -71,5 +84,7 @@ export interface ProcessFile {
 }
 
 /** A step that should carry RACI assignments (tasks, custom types, or anything already assigned). */
-export const needsRaci = (s: Step) => s.type === 'task' || s.type.startsWith('x-')
+/** A box that stands for something outside this process (or a group drawn around steps), not work to be assigned. */
+export const isNeighbour = (s: Step) => ['junction', 'group', 'external-process', 'active-process'].includes(s.metadata?.kind as string)
+export const needsRaci = (s: Step) => (s.type === 'task' || s.type.startsWith('x-')) && !(!s.raci && (isNeighbour(s) || !!s.opens))
 export const hasRaci = (s: Step) => needsRaci(s) || !!s.raci

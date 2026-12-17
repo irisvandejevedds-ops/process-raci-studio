@@ -2,14 +2,20 @@
 // links can be dragged from any side, and a link can be dropped on empty space to start a new step there.
 import { createContext, forwardRef, memo, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
-  Background, BackgroundVariant, ConnectionMode, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, useNodesState, useReactFlow,
+  BaseEdge, ControlButton, SelectionMode, type EdgeProps,
+  Background, BackgroundVariant, ConnectionMode, Controls, Handle, MarkerType, MiniMap, Panel, Position, ReactFlow, useNodesState, useReactFlow,
   type Connection, type Edge, type Node, type NodeChange, type NodeProps, type OnConnectEnd,
 } from '@xyflow/react'
 import { openCount } from '../comments'
 import { bandAt, sides } from '../layout'
+import { dragCorner, dragStretch, hopsOf, pathOf, routes as routeLines, tidyVia } from '../route'
+import { fitText, linesAt } from '../fit'
+import { shownLegend } from '../legend'
+import { Swatch } from './Style'
 import { Icon } from './icons'
 import { NODE_H, NODE_W, layout, lettersFor, needsRaci, type Letter, type Point, type ProcessFile, type Step } from '../model'
 import type { Settings } from '../settings'
+import { lookOf, type Look } from '../types'
 
 export type Selection = { kind: 'step'; id: string } | { kind: 'link'; id: string } | null
 
@@ -18,6 +24,8 @@ export type ContextTarget = { kind: 'step'; id: string } | { kind: 'link'; id: s
 
 export interface CanvasApi {
   fit(): void
+  /** where a step would go in the middle of the view */
+  middle(): Point
   center(id: string): void
   /** pans only when the step is out of view or near the edge */
   reveal(id: string): void
@@ -35,7 +43,7 @@ export interface CanvasProps {
   issues: Map<string, string[]>
   roleNames: Map<string, string>
   focusRole?: string
-  settings: Pick<Settings, 'edgeStyle' | 'snap' | 'minimap' | 'nodeDetail'>
+  settings: Pick<Settings, 'edgeStyle' | 'snap' | 'minimap' | 'nodeDetail' | 'blockText'>
   wide: boolean
   /** a review copy: steps can be looked at but not moved or linked */
   readOnly?: boolean
@@ -49,6 +57,13 @@ export interface CanvasProps {
   /** a box drawn with Shift held: the steps inside it */
   onGroup(ids: string[]): void
   onMove(id: string, at: Point): void
+  /** a legend entry clicked, or dropped at a place (perhaps on a step) */
+  onLegend(index: number, at?: Point, over?: string): void
+  onEditLegend(): void
+  /** the corners a line was dragged into */
+  onReshape(id: string, via: Point[]): void
+  /** an end of a line was dropped on another block */
+  onRewire(id: string, end: 'source' | 'target', step: string): void
   onMoveMany(moves: { id: string; at: Point }[]): void
   /** a right click (or the menu key) on a step, a link or empty space, with the screen position for the menu */
   onContext(target: ContextTarget, screen: { x: number; y: number }): void
@@ -59,7 +74,7 @@ export interface CanvasProps {
   onEditRequest(sel: NonNullable<Selection>): void
 }
 
-const Actions = createContext<{ add(id: string): void; open?(processId: string): void }>({ add: () => {} })
+const Actions = createContext<{ add(id: string): void; open?(processId: string): void; reshape?(line: string, via: Point[]): void; rewire?(line: string, end: 'source' | 'target', step: string): void }>({ add: () => {} })
 
 const SIDES = [['l', Position.Left], ['r', Position.Right], ['t', Position.Top], ['b', Position.Bottom]] as const
 
@@ -80,14 +95,16 @@ interface StepData extends Record<string, unknown> {
   opens?: string
   opensName?: string
   openable?: boolean
+  look?: Look
   tip: string
 }
 
 const StepNode = memo(function StepNode({ data }: NodeProps<Node<StepData>>) {
   const actions = useContext(Actions)
-  const diamond = data.kind === 'decision'
+  const diamond = data.look?.shape ? data.look.shape === 'decision' : data.kind === 'decision'
+  const kind = diamond ? 'decision' : data.kind === 'decision' ? 'task' : data.kind.startsWith('x-') ? 'custom' : data.kind
   return (
-    <div className={`step ${data.kind.startsWith('x-') ? 'custom' : data.kind}${data.active ? ' active' : ''}${data.grouped ? ' grouped' : ''}${data.issue ? ' warn' : ''}${data.dim ? ' dim' : ''}`} title={data.tip}>
+    <div className={`step ${kind}${data.active ? ' active' : ''}${data.grouped ? ' grouped' : ''}${data.issue ? ' warn' : ''}${data.dim ? ' dim' : ''}${data.look?.color ? ' tinted' : ''}${data.look?.shape ? ` look-${data.look.shape}` : ''}`} style={data.look?.color ? ({ '--tint': data.look.color } as React.CSSProperties) : undefined} title={data.tip}>
       {diamond && (
         <svg className="shape" viewBox="0 0 136 58" preserveAspectRatio="none" aria-hidden="true">
           <polygon points="68,1.5 134.5,29 68,56.5 1.5,29" />
@@ -119,7 +136,97 @@ const LaneNode = memo(function LaneNode({ data }: NodeProps<Node<LaneData>>) {
   )
 })
 
+const LEGEND_DRAG = 'application/x-props-legend'
 const nodeTypes = { step: StepNode, lane: LaneNode }
+
+/** A line along the corners worked out for it. */
+function RoutedEdge({ id, data, selected, label, markerEnd, interactionWidth }: EdgeProps<Edge<{ points: Point[]; hops?: Point[] }>>) {
+  const actions = useContext(Actions)
+  const flow = useReactFlow()
+  // the shape being dragged, until it is let go
+  const [preview, setPreview] = useState<Point[]>()
+  const drag = useRef<{ kind: 'corner' | 'stretch'; i: number; from: Point[]; via?: Point[] } | null>(null)
+  // where the end being moved is held
+  const [loose, setLoose] = useState<{ end: 'source' | 'target'; at: Point }>()
+  const points = loose ? (loose.end === 'source' ? [loose.at, data!.points[data!.points.length - 1]!] : [data!.points[0]!, loose.at]) : (preview ?? data!.points)
+  const { d, mid } = pathOf(points, 7, preview || loose ? undefined : data!.hops)
+  const unhook = (end: 'source' | 'target') => (e: React.PointerEvent<SVGCircleElement>) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    let over: HTMLElement | null = null
+    const under = (ev: PointerEvent) => document.elementsFromPoint(ev.clientX, ev.clientY).map((el) => el.closest<HTMLElement>('.react-flow__node:not(.group-frame)')).find(Boolean) ?? null
+    const mark = (next: HTMLElement | null) => {
+      over?.classList.remove('takes-line')
+      over = next
+      over?.classList.add('takes-line')
+    }
+    const move = (ev: PointerEvent) => {
+      mark(under(ev))
+      setLoose({ end, at: flow.screenToFlowPosition({ x: ev.clientX, y: ev.clientY }, { snapToGrid: false }) })
+    }
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      const step = under(ev)?.dataset.id
+      mark(null)
+      setLoose(undefined)
+      if (step) actions.rewire?.(id, end, step)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  // an end's handle sits just off its block, along the line, so the block does not cover it
+  const endAt = (end: 'source' | 'target'): Point => {
+    if (loose?.end === end) return loose.at
+    const [a, b] = end === 'source' ? [data!.points[0]!, data!.points[1]!] : [data!.points[data!.points.length - 1]!, data!.points[data!.points.length - 2]!]
+    const length = Math.hypot(b.x - a.x, b.y - a.y) || 1
+    const off = Math.min(9, length / 2)
+    return { x: a.x + ((b.x - a.x) / length) * off, y: a.y + ((b.y - a.y) / length) * off }
+  }
+  const grab = (kind: 'corner' | 'stretch', i: number) => (e: React.PointerEvent<SVGCircleElement>) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    e.currentTarget.ownerSVGElement?.setPointerCapture?.(e.pointerId)
+    drag.current = { kind, i, from: data!.points }
+    const move = (ev: PointerEvent) => {
+      const at = flow.screenToFlowPosition({ x: ev.clientX, y: ev.clientY }, { snapToGrid: false })
+      const g = drag.current!
+      g.via = (g.kind === 'corner' ? dragCorner : dragStretch)(g.from, g.i, { x: Math.round(at.x), y: Math.round(at.y) })
+      setPreview([g.from[0]!, ...g.via, g.from[g.from.length - 1]!])
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      const via = drag.current?.via
+      drag.current = null
+      setPreview(undefined)
+      if (via) actions.reshape?.(id, tidyVia([data!.points[0]!, ...via, data!.points[data!.points.length - 1]!]).slice(1, -1))
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  return (
+    <>
+      <BaseEdge path={d} label={label} labelX={mid.x} labelY={mid.y} markerEnd={markerEnd} interactionWidth={interactionWidth} />
+      {selected && actions.reshape && (
+        <g className="line-points nopan">
+          {!loose && data!.points.slice(1).map((b, i) => {
+            const a = data!.points[i]!
+            if (Math.abs(a.x - b.x) + Math.abs(a.y - b.y) < 28) return null
+            const p = preview ? undefined : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+            return p && <circle key={`s${i}`} className={`stretch ${a.y === b.y ? 'level' : 'upright'}`} cx={p.x} cy={p.y} r={5} onPointerDown={grab('stretch', i)}><title>Drag to move this stretch of the line</title></circle>
+          })}
+          {!loose && points.slice(1, -1).map((p, i) => <circle key={`c${i}`} className="corner" cx={p.x} cy={p.y} r={6} onPointerDown={preview ? undefined : grab('corner', i + 1)}><title>Drag to move this corner</title></circle>)}
+          {actions.rewire && (['source', 'target'] as const).map((end) => {
+            const p = endAt(end)
+            return <circle key={end} className="end" cx={p.x} cy={p.y} r={7} onPointerDown={unhook(end)}><title>Drag to another block to move this end of the line</title></circle>
+          })}
+        </g>
+      )}
+    </>
+  )
+}
+const edgeTypes = { routed: RoutedEdge }
 
 const NAMES: Record<Letter, string> = { R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' }
 const ORDER: Letter[] = ['R', 'A', 'C', 'I']
@@ -130,7 +237,11 @@ function describe(step: Step, roles: Map<string, string>): { detail?: string; ti
   return { tip, detail: parts.length ? parts.map((p) => `${p.l} ${p.names.join(', ')}`).join('  ') : undefined }
 }
 
-function flowGraph(props: CanvasProps, dropLane: number | undefined) {
+const handlesFor = (w: number, h: number) =>
+  SIDES.map(([id, position]) => ({ id, type: 'source' as const, position, width: 0, height: 0, x: id === 'l' ? 0 : id === 'r' ? w : w / 2, y: id === 't' ? 0 : id === 'b' ? h : h / 2 }))
+
+function flowGraph(props: CanvasProps, dropLane: number | undefined, routed: Map<string, Point[]> | undefined) {
+  const hops = routed && hopsOf(routed)
   const { file, selection, issues, roleNames, focusRole, settings } = props
   const L = layout(file)
   const together = props.group.length >= 2
@@ -161,18 +272,26 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
       issue: issues.get(s.id)?.join('. '),
       comments: openCount(s.comments),
       opens: s.opens,
+      look: lookOf(s),
       opensName: s.opens ? props.processNames?.get(s.opens) : undefined,
       openable: !!(s.opens && props.onOpenProcess && props.processNames?.has(s.opens)),
       letters: mine.length ? mine.join('') : undefined,
       detail: s.type === 'document' ? (s.record?.responsible?.length ? `Owner ${s.record.responsible.map((r) => roleNames.get(r) ?? r).join(', ')}` : undefined) : settings.nodeDetail === 'none' || !needsRaci(s) && !s.raci ? undefined : settings.nodeDetail === 'responsible' ? (s.raci?.R?.length ? `R ${s.raci.R.map((r) => roleNames.get(r) ?? r).join(', ')}` : undefined) : detail,
       tip,
     }
+    const frame = L.size.get(s.id)
+    const w = frame?.w ?? NODE_W
+    const h = frame?.h ?? NODE_H
     return {
       id: s.id,
       type: 'step',
       position: L.at.get(s.id)!,
-      width: NODE_W,
-      height: NODE_H,
+      width: w,
+      height: h,
+      measured: { width: w, height: h },
+      handles: handlesFor(w, h),
+      // a frame is moved by its name; the space inside it behaves like empty canvas
+      ...(frame ? { dragHandle: '.step-label', zIndex: -1, className: 'group-frame' } : {}),
       selected: data.active || data.grouped,
       ariaLabel: `${s.label || 'Untitled step'}, ${s.type}`,
       data,
@@ -180,8 +299,14 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
   })
   const type = settings.edgeStyle === 'bezier' ? 'default' : settings.edgeStyle
   const edges: Edge[] = file.edges.map((e) => {
-    const a = L.at.get(e.source)
-    const b = L.at.get(e.target)
+    // a frame counts as a block at its middle when choosing which sides a line uses
+    const middle = (id: string) => {
+      const p = L.at.get(id)
+      const f = L.size.get(id)
+      return p && f ? { x: p.x + (f.w - NODE_W) / 2, y: p.y + (f.h - NODE_H) / 2 } : p
+    }
+    const a = middle(e.source)
+    const b = middle(e.target)
     const s = a && b ? sides(a, b) : { from: 'r' as const, to: 'l' as const }
     return {
       id: e.id,
@@ -190,8 +315,10 @@ function flowGraph(props: CanvasProps, dropLane: number | undefined) {
       sourceHandle: s.from,
       targetHandle: s.to,
       label: e.label ?? e.condition,
-      type,
+      ...(routed?.has(e.id) ? { type: 'routed', data: { points: routed.get(e.id)!, hops: hops!.get(e.id), plain: type } } : { type }),
       selected: selection?.kind === 'link' && selection.id === e.id,
+      // the line being worked on lies over the blocks, or their connection dots would cover its ends
+      ...(selection?.kind === 'link' && selection.id === e.id ? { zIndex: 1001 } : {}),
       interactionWidth: 28,
       markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18 },
     }
@@ -207,11 +334,18 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
   const box = useRef<HTMLDivElement>(null)
   const [dropLane, setDropLane] = useState<number>()
   const [connecting, setConnecting] = useState(false)
+  // only moving, adding or removing blocks and lines changes where the lines go
+  const routed = useMemo(() => (settings.edgeStyle === 'smoothstep' ? routeLines(file) : undefined), [file.nodes, file.edges, file.lanes, settings.edgeStyle]) // eslint-disable-line react-hooks/exhaustive-deps
+  // lines on a block being dragged follow it simply until it is put down
+  const [dragging, setDragging] = useState<Set<string>>()
+  const size = useMemo(() => (settings.blockText === 'auto' ? fitText(file, settings.nodeDetail !== 'none') : settings.blockText), [file.nodes, settings.blockText, settings.nodeDetail]) // eslint-disable-line react-hooks/exhaustive-deps
+  const textStyle = { '--block-text': `${size}px`, '--block-lines': linesAt(size, false), '--block-lines-detail': linesAt(size, settings.nodeDetail !== 'none') } as React.CSSProperties
   const graph = useMemo(
-    () => flowGraph(props, dropLane),
+    () => flowGraph(props, dropLane, routed),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [file, props.selection, props.group, props.issues, props.roleNames, props.focusRole, props.processNames, !!props.onOpenProcess, settings.edgeStyle, settings.nodeDetail, dropLane],
+    [file, props.selection, props.group, props.issues, props.roleNames, props.focusRole, props.processNames, !!props.onOpenProcess, settings.edgeStyle, settings.nodeDetail, dropLane, routed],
   )
+  const edges = useMemo(() => (dragging ? graph.edges.map((e) => (dragging.has(e.source) || dragging.has(e.target) ? { ...e, type: (e.data as { plain?: string } | undefined)?.plain ?? e.type } : e)) : graph.edges), [graph, dragging])
   const [nodes, setNodes, onNodesChange] = useNodesState(graph.nodes)
   useEffect(() => {
     // keep React Flow's own measurements while the file changes underneath
@@ -254,6 +388,11 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
     }
     return {
       fit: () => flow.fitView({ padding: 0.06, maxZoom: 1.1, duration: 250 }),
+      middle: () => {
+        const r = box.current!.getBoundingClientRect()
+        const p = flow.screenToFlowPosition({ x: r.left + r.width / 2, y: r.top + r.height / 2 })
+        return { x: p.x - NODE_W / 2, y: p.y - NODE_H / 2 }
+      },
       center,
       reveal: (id) => {
         const at = graph.L.at.get(id)
@@ -275,7 +414,16 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
 
   // Selection is the app's to decide. React Flow only reports it for the keyboard (Enter or Space on a focused step), so a
   // click with Shift or Ctrl held, or a box being drawn, is read from the pointer instead and not from its selection changes.
+  // on, dragging the empty canvas draws a box round steps instead of moving the view (Shift + drag does either way)
+  const [boxing, setBoxing] = useState(false)
   const modifier = useRef(false)
+  // while a frame is dragged by its name, where it and its steps started
+  const carried = useRef<{ from: Point; members: Map<string, Point> } | null>(null)
+  const carry = (at: Point) => {
+    const c = carried.current!
+    return new Map([...c.members].map(([id, p]) => [id, { x: p.x + at.x - c.from.x, y: p.y + at.y - c.from.y }]))
+  }
+  const legend = shownLegend(file)
   const drawing = useRef<Record<string, boolean> | null>(null)
   const changes = (list: NodeChange[]) => {
     onNodesChange(list)
@@ -298,13 +446,28 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
     props.onCreate(state.fromNode.id, { x: at.x - NODE_W / 2, y: at.y - NODE_H / 2 })
   }
 
-  const actions = useMemo(() => ({ add: props.onAddAfter, open: props.onOpenProcess }), [props.onAddAfter, props.onOpenProcess])
+  const actions = useMemo(() => ({ add: props.onAddAfter, open: props.onOpenProcess, reshape: props.readOnly ? undefined : props.onReshape, rewire: props.readOnly ? undefined : props.onRewire }), [props.onAddAfter, props.onOpenProcess, props.onReshape, props.onRewire, props.readOnly])
 
   return (
     <Actions.Provider value={actions}>
       <div
         className={`canvas${connecting ? ' connecting' : ''}`}
         ref={box}
+        style={textStyle}
+        onDragOver={(e) => {
+          if (props.readOnly || !e.dataTransfer.types.includes(LEGEND_DRAG)) return
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'copy'
+        }}
+        onDrop={(e) => {
+          const index = e.dataTransfer.getData(LEGEND_DRAG)
+          if (props.readOnly || !index) return
+          e.preventDefault()
+          if ((e.target as HTMLElement).closest('.map-key')) return
+          const at = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY })
+          const over = (e.target as HTMLElement).closest<HTMLElement>('.react-flow__node-step')?.dataset.id
+          props.onLegend(Number(index), { x: at.x - NODE_W / 2, y: at.y - NODE_H / 2 }, over)
+        }}
         onPointerDownCapture={(e) => {
           modifier.current = e.shiftKey || e.ctrlKey || e.metaKey
         }}
@@ -321,8 +484,14 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
       >
         <ReactFlow
           nodes={nodes}
-          edges={graph.edges}
+          edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          onNodeDragStart={(_, n, moved) => {
+            const members = file.nodes.filter((s) => s.metadata?.group === n.id)
+            carried.current = members.length && moved.length < 2 ? { from: { ...n.position }, members: new Map(members.map((s) => [s.id, graph.L.at.get(s.id)!])) } : null
+            setDragging(new Set([...moved.map((d) => d.id), ...(carried.current?.members.keys() ?? [])]))
+          }}
           onNodesChange={changes}
           onNodeClick={(e, n) => {
             if (n.type !== 'step') return
@@ -348,11 +517,23 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
           onEdgeDoubleClick={(_, e) => props.onEditRequest({ kind: 'link', id: e.id })}
           onPaneClick={() => props.onSelect(null)}
           onNodeDrag={(_, n) => {
+            if (carried.current) {
+              const to = carry(n.position)
+              setNodes((old) => old.map((o) => (to.has(o.id) ? { ...o, position: to.get(o.id)! } : o)))
+              return
+            }
             const band = bandAt(graph.L, n.position.y + NODE_H / 2)
             setDropLane(band?.index)
           }}
           onNodeDragStop={(_, n, dragged) => {
             setDropLane(undefined)
+            setDragging(undefined)
+            if (carried.current) {
+              const to = carry(n.position)
+              carried.current = null
+              props.onMoveMany([...to].map(([id, at]) => ({ id, at })))
+              return
+            }
             const steps = dragged.filter((d) => d.type === 'step')
             if (steps.length > 1) props.onMoveMany(steps.map((d) => ({ id: d.id, at: d.position })))
             else props.onMove(n.id, n.position)
@@ -361,7 +542,7 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
             drawing.current = {}
           }}
           onSelectionEnd={() => {
-            const picked = Object.entries(drawing.current ?? {}).filter(([, on]) => on).map(([id]) => id)
+            const picked = Object.entries(drawing.current ?? {}).filter(([id, on]) => on && !graph.L.size.has(id)).map(([id]) => id)
             drawing.current = null
             props.onGroup(picked)
           }}
@@ -379,12 +560,38 @@ export const Canvas = forwardRef<CanvasApi, CanvasProps>(function Canvas(props, 
           deleteKeyCode={null}
           multiSelectionKeyCode={null}
           selectNodesOnDrag={false}
+          selectionOnDrag={boxing && !props.readOnly}
+          panOnDrag={boxing && !props.readOnly ? [1] : true}
+          selectionMode={SelectionMode.Partial}
           nodeDragThreshold={4}
           minZoom={0.25}
           maxZoom={1.8}
         >
           <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} />
-          <Controls showInteractive={false} position={wide ? 'bottom-left' : 'top-right'} />
+          {(file.title || !!legend.length || !props.readOnly) && (
+            <Panel position="top-left" className={`map-key nopan${file.title || legend.length ? '' : ' bare'}`}>
+              {file.title && <h2>{file.title}</h2>}
+              {!!legend.length && (
+                <ul aria-label="Legend">
+                  {(file.legend ?? []).map((l, i) => !l.off && (
+                    <li key={i}>
+                      <button type="button" disabled={props.readOnly} draggable={!props.readOnly} title="Drag onto the diagram to add one. Click to apply it to what is selected." onDragStart={(e) => (e.dataTransfer.setData(LEGEND_DRAG, String(i)), (e.dataTransfer.effectAllowed = 'copy'))} onClick={() => props.onLegend(i)}>
+                        <Swatch shape={l.shape} color={l.color} />{l.label}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {!props.readOnly && <button type="button" className="key-edit" onClick={props.onEditLegend}>{legend.length ? 'Edit legend' : 'Legend…'}</button>}
+            </Panel>
+          )}
+          <Controls showInteractive={false} position={wide ? 'bottom-left' : 'top-right'}>
+            {!props.readOnly && (
+              <ControlButton className={boxing ? 'on' : ''} aria-pressed={boxing} aria-label="Box select" title="Box select: drag on the canvas to pick several steps (or hold Shift while dragging)" onClick={() => setBoxing(!boxing)}>
+                <svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="1" fill="none" stroke="currentColor" strokeWidth="1.6" strokeDasharray="3 2" /></svg>
+              </ControlButton>
+            )}
+          </Controls>
           {settings.minimap && wide && <MiniMap pannable zoomable position="bottom-right" nodeColor={(n) => (n.type === 'lane' ? 'transparent' : MINIMAP_COLOR[(n.data as StepData).kind] ?? '#6b8caf')} maskColor="rgba(120,130,140,.18)" />}
         </ReactFlow>
       </div>

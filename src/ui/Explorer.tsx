@@ -7,7 +7,7 @@ import { savedConnections, forgetConnection, type SavedConnection } from '../sto
 import { basename, isProcessPath, type FileEntry } from '../storage/types'
 import { validate, type RuleConfig } from '../validate'
 import { Icon } from './icons'
-import { Menu, useKit, type MenuItem } from './kit'
+import { ContextMenu, Menu, useKit, type MenuItem } from './kit'
 
 interface Tree { name: string; path: string; folders: Map<string, Tree>; files: FileEntry[] }
 
@@ -40,11 +40,12 @@ export function Explorer(props: {
   const { s } = props
   const kit = useKit()
   const [filter, setFilter] = useState('')
-  const [closed, setClosed] = useState<Set<string>>(new Set())
+  const [closed, setClosed] = useState<Set<string>>(() => new Set(['history', 'originals']))
   const [recent, setRecent] = useState<RecentFolder[]>([])
   const [repos, setRepos] = useState<SavedConnection[]>(() => savedConnections())
   const [checks, setChecks] = useState<Map<string, number | 'error'>>(new Map())
   const [checking, setChecking] = useState(false)
+  const [context, setContext] = useState<{ x: number; y: number; entry: FileEntry }>()
 
   const reload = useCallback(() => {
     void recentFolders().then(setRecent)
@@ -87,6 +88,7 @@ export function Explorer(props: {
     ...(recent.length || repos.length ? (['sep', { label: 'Forget recent places', icon: 'trash', onSelect: () => (recent.forEach((r) => void forgetFolder(r.id)), repos.forEach(forgetConnection), setTimeout(reload, 50)) }] as MenuItem[]) : []),
   ]
 
+  const closeContext = useCallback(() => setContext(undefined), [])
   const fileMenu = (e: FileEntry): MenuItem[] => [
     { label: isProcessPath(e.path) ? 'Open' : 'Import as a new process', icon: 'file', onSelect: () => (void s.openPath(e.path), props.onClose?.()) },
     { label: 'Rename…', icon: 'edit', onSelect: () => void s.renamePath(e.path) },
@@ -100,7 +102,7 @@ export function Explorer(props: {
     const result = checks.get(e.path)
     const isProc = isProcessPath(e.path)
     return (
-      <li key={e.path} className={`file${active ? ' active' : ''}`} style={{ paddingLeft: 8 + depth * 14 }}>
+      <li key={e.path} className={`file${active ? ' active' : ''}`} style={{ paddingLeft: 8 + depth * 14 }} onContextMenu={(ev) => (ev.preventDefault(), setContext({ x: ev.clientX, y: ev.clientY, entry: e }))}>
         <button className="file-main" onClick={() => (void s.openPath(e.path), props.onClose?.())} title={e.path} aria-current={active ? 'true' : undefined}>
           <Icon name={isProc ? 'file' : 'download'} size={15} />
           <span className="file-name">{shown(e)}</span>
@@ -160,6 +162,12 @@ export function Explorer(props: {
             <button className="btn small" onClick={() => void s.refresh()}>Try again</button>
           </div>
         )}
+        {s.msSource && (
+          <div className="notice">
+            <p>This folder holds Visio and Excel files. Import them to edit them as processes. Choose a new, empty folder for the result; these files are left as they are.</p>
+            <button className="btn small primary" onClick={() => void s.importMsFolder()}>Import into a folder…</button>
+          </div>
+        )}
         <ul className="tree">
           {unsaved && (
             <li className="file active" style={{ paddingLeft: 8 }}>
@@ -168,7 +176,7 @@ export function Explorer(props: {
           )}
           {renderTree(tree, 0)}
         </ul>
-        {!s.loading && !s.wsError && !list.length && (
+        {!s.loading && !s.wsError && !list.length && !s.msSource && (
           <div className="empty small">
             <p>{filter ? 'No file matches.' : 'No processes here yet.'}</p>
             {!filter && <button className="btn small primary" onClick={() => props.onNew()}>Create one</button>}
@@ -180,6 +188,16 @@ export function Explorer(props: {
           <Icon name="check" size={14} /> {checking ? 'Checking…' : 'Check all files'}
         </button>
       </div>
+      {s.importing && (
+        <div className="import-progress" role="dialog" aria-label="Importing">
+          <div>
+            <b>Importing…</b>
+            <progress value={s.importing.done} max={1} />
+            <p className="hint" aria-live="polite">{s.importing.what} · {Math.round(s.importing.done * 100)}%</p>
+          </div>
+        </div>
+      )}
+      {context && <ContextMenu at={context} label={`Actions for ${shown(context.entry)}`} items={fileMenu(context.entry)} onClose={closeContext} />}
     </aside>
   )
 }

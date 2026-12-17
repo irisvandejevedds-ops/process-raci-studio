@@ -2,31 +2,31 @@
 
 Context for whoever works on this next. For what the app does and how to run it, read README.md.
 
-## Status (2026-12-14)
+## Status (2026-12-17)
 
-**v1 is built and passes its tests.** One JSON file per process, edited as a swimlane diagram beside a RACI table. Files live in the browser, in a folder on the computer (Chrome/Edge), or in a GitHub repository. Import and export cover CSV, Mermaid, Markdown, SVG/PNG, a task-board CSV, a printable report page and Visio (`.vsdx` import and export, and Visio's flowchart table). Several steps can be selected, moved, edited and copied together; right-click menus and copy/paste work on the diagram.
+**v1, the review work and the 2026-12-16 round of changes are in.** One JSON file per process, edited as a swimlane diagram beside RACI, Records, Problems, Details and JSON tabs. Files live in the browser, in a folder on the computer (Chrome/Edge), or in a GitHub repository. Read "Since the review work" below for what changed most recently; where an older section disagrees with it, the newer one is right.
 
-The user asked for a finished, working v1 with quality-of-life features, customisability, options and attention to UX, built without asking questions, and will give feedback on the finished product. Everything below that is not in v1 is a decision for after that feedback.
-
-- Tests: `npm test` (typecheck + 75 unit tests) and `python3 test/e2e.py` (576 browser checks in 22 sections: core, connect, matrix, importexport, settings, shortcuts, files, folder, github (with a fake API), setup (roles and lanes), details, a11y, dark, phone, blocked, embedded, multiselect, contextmenu, report, clipboard, drop, visio). Saved files are validated against the schema inside the e2e run.
-- The published prototype artifact is private: https://claude.ai/artifact/KZbFs8GujrDQXvrLTby4rA. It is republished from `dist/` at the end of a working session.
-- `dist/` is not committed. `npm run build` makes it.
-- A portable single-file build is committed at `portable/props-studio.html` (`npm run build:portable`, script `build-portable.mjs`) so it can be downloaded from GitHub. It is generated, so it goes stale when the code changes: regenerate and commit it at the end of a session. Checked by opening it from `file://` (edits, reload, storage and the folder picker work) and by running the core e2e against it (copy it as `index.html` into a folder and set `DIST`).
+- Branch: `jesse/props-studio-rename`. Committed, **not pushed** since this round.
+- Tests: `npm test` (typecheck + 110 unit tests) passes. The Playwright suite (`python3 test/e2e.py`, last known 576 checks) has **not** been run or extended since the review work, and it needs a real Python.
+- On the user's Windows machine Node is portable: put `%USERPROFILE%\tools\node-v26.15.0-win-x64` on PATH (there is no npx, and Python is only the Store stub). Do not run `npm install` in this folder (`node_modules` is a junction out of OneDrive); use `Update dependencies.cmd`.
+- `portable/props-studio.html` is committed and built from this code (`npm run build:portable`). Regenerate it at the end of a session. The installed Edge app serves from cache first: press Ctrl+R twice after a rebuild.
+- The published prototype artifact (https://claude.ai/artifact/KZbFs8GujrDQXvrLTby4rA) is private and was **not** republished in this round. `dist/` is not committed.
+- README.md does not describe the newest features (Versions, groups, legend editing, the Microsoft round trip).
 
 ## Review work (2026-12-15, merged into `jesse/props-studio-rename`, last commit 30dcb06)
 
 Built after v1, in three stacked branches (`jesse/review-comments`, `jesse/linked-processes-documents`, `jesse/studio-parity`; all fast-forwarded in, safe to delete). Unit tests: 88 pass. The Playwright e2e has **not** been run or extended for any of this.
 
-- **Review copy** (a single HTML file exported for a reviewer, sample at `process_map\review_samples\aftersales-review-sample.html`): four panels (Processes outline, diagram, Details with Step / RACI / Records tabs, Comments). Every panel hides from its own header and leaves a labelled edge tab; panels drag-resize, and Records or RACI widen Details. Sizes are not remembered between visits. Comments filter "Just this process" (default) / "All comments"; selecting a block, RACI row or record highlights its comment. Comments can target a step, a link, a RACI row (tag `RACI`), a record (tag `Record`) or the whole process.
+- **Review copy** (a single HTML file exported for a reviewer, sample at `process_maps\review_samples\aftersales-review-sample.html`): four panels (Processes outline, diagram, Details with Step / RACI / Records tabs, Comments). Every panel hides from its own header and leaves a labelled edge tab; panels drag-resize, and Records or RACI widen Details. Sizes are not remembered between visits. Comments filter "Just this process" (default) / "All comments"; selecting a block, RACI row or record highlights its comment. Comments can target a step, a link, a RACI row (tag `RACI`), a record (tag `Record`) or the whole process.
 - **Studio parity**: the studio has the same panels, comments panel (plus resolve and delete) and tagged comments. Importing a returned comments file keeps the RACI/Record tag and skips comments already imported (round trip tested). On narrow windows the studio keeps Comments as a tab. The studio Step editor has a "Connects to" list with lane names and the "What these fields mean" guide, but not the review copy's sectioned layout, on purpose, so the fields stay editable.
 - **Document blocks**: step type `document` with Responsible, Readers, Editors, description and link (`record` on the step). Same shape, colour and connection dots as a task, with a small document icon; it does not trigger the "unconnected" warning. The Records tab lists every document across all processes and exports CSV. Documents are records with a link, not attached files.
-- **Linked processes**: any step can set `opens` to another process's id. The marker sits on the box's top-left corner and jumps there; the review copy adds a Back button and greys the marker when the target is not in the review. Export for review warns about that. The studio shows a linked-processes outline above the file list only once some step opens another process.
+- **Linked processes**: any step can set `opens` to another process's id. The marker sits on the box's top-left corner and jumps there; the review copy adds a Back button and greys the marker when the target is not in the review. Export for review warns about that. The studio has no separate outline of linked processes: the file list is the one list.
 - **Exports** (Export dialog): "monday.com board (CSV)" (one row per step, "Covers" this process or all), "Comments (CSV)" (one row per comment, resolved can be left out), and an approval page for signatures on the Report page (role / printed name / signature / date, plus a fingerprint of the exact version). The PDF comes from the browser's print window ("Save as PDF"); there are no fillable signature fields inside it.
 - **PDF to sign** is its own Export format (always includes the approval page; "Save as PDF" opens the print window). The ⋯ menu no longer repeats Roles and lanes / Tidy on wide windows (they stay on narrow ones), and its button is darker with solid dots.
 - **Install as an app**: `src/pwa/` (manifest, service worker, icons from `make-icons.mts`) is copied into `portable/` by `build-portable.mjs`. Edge only offers install from `http://127.0.0.1` or https, not `file://`, so `Run Props Studio.cmd` starts `serve.mjs` (portable Node, Python as fallback) on port 8790. The worker keeps a copy so the installed window opens without the server; it updates one launch late. Browser storage and remembered folders are per address, so the installed copy does not see what was saved under `file://`. The service worker was not testable in the Claude browser pane (it refuses all workers); install was not tried in Edge.
-- **Real overview file**: `process_map\processes\00-aftersales-overview.raci.json` now has `opens` on its four workstream boxes (w1 to w4 open `support-flows`, `returns-management`, `warranty-and-repair`, `reporting-analysis`). Process 05 (`process-05-policy-and-review`) is not linked from anywhere, because the overview's fourth box is "Reporting, analysis, and policy" and opens 04. Decide whether 05 gets its own box. That file is outside this git repo (the `processes` folder is not tracked).
+- **Real overview file**: `process_maps\aftersales_admin_process\00-aftersales-overview.raci.json` now has `opens` on its four workstream boxes (w1 to w4 open `support-flows`, `returns-management`, `warranty-and-repair`, `reporting-analysis`). Policy and review (the old process 05) was deliberately folded into 04, so there is no 05 file. That file is outside this git repo (the process folder is not tracked). The app now lives at the top level of Aftersales Administration (`props_studio`, renamed from `process_map\process_studio` on 2026-12-15); `process_map` became `process_maps`, and `processes` became `aftersales_admin_process` (00 to 04).
 
-Not done or not verified: narrow-screen overlay layout; the studio's linked-processes outline has only been unit-tested; a second person using a review copy; a real monday import; a signed PDF through an e-sign tool; Iris's record feature (not found on her repo, so field names are the ones the user gave; nothing proposed to her, her source is on `claude/chat-handoff`); the guide text for `basis`, `system` and `subprocess` in `src/ui/StepFacts.tsx` was written from how the five starter files use them, so check it says what the user means. Node is not installed on the user's Windows machine (checked 2026-12-15), so tests and builds run elsewhere; the committed `portable/props-studio.html` is what opens locally.
+Not done or not verified: narrow-screen overlay layout; the studio's linked-processes outline was removed on 2026-12-16; a second person using a review copy; a real monday import; a signed PDF through an e-sign tool; Iris's record feature (not found on her repo, so field names are the ones the user gave; nothing proposed to her, her source is on `claude/chat-handoff`); the guide text for `basis`, `system` and `subprocess` in `src/ui/StepFacts.tsx` was written from how the five starter files use them, so check it says what the user means. Tests and builds run on the user's machine with portable Node (see Status).
 
 ## Decisions made (and why)
 
@@ -63,7 +63,7 @@ Not done or not verified: narrow-screen overlay layout; the studio's linked-proc
 - Local folders need Chrome or Edge (Firefox and Safari have no File System Access API). Everything else works in any modern browser.
 - No real-time collaboration. Two people on one GitHub file get a conflict dialog (keep mine / save as a copy / load theirs), not a merge.
 - Visio: `.vsdx` only (older `.vsd` needs Visio to convert it). Import ignores Visio's layout and styling, reads only the first page that has shapes, and treats loose shapes as steps. Export draws lanes as plain rectangles, not Visio's cross-functional-flowchart container, so lanes do not resize each other in Visio; steps are plain shapes, not stencil masters. Not tested in Microsoft Visio (see Gotchas).
-- Excel is reached through CSV (the RACI table and the board export open in Excel); there is no `.xlsx` writer.
+- The Export dialog reaches Excel through CSV. `.xlsx` and `.docx` are read and written only by the Microsoft round trip (see below).
 - One layout per process. Separate layouts for a role view and a department view are not done.
 - No desktop packaging. Tauri on Linux uses WebKitGTK, so it would need its own file adapter.
 - Mermaid stores no node positions, so a round trip through Mermaid re-lays-out the diagram. Mermaid has a `swimlane-beta` syntax that GitHub and Obsidian may not render yet; lanes are exported as `subgraph`s instead.
@@ -83,7 +83,7 @@ Not done or not verified: narrow-screen overlay layout; the studio's linked-proc
 - Excel writer for the RACI table with colour-coded cells.
 - `.xlsx` import: now cheap, since `fflate` and the XML reader exist (shared strings plus the first sheet's cells, then the CSV path). It would save the Save-As-CSV step for Visio's Data Visualizer sheets and for RACI tables kept in Excel.
 - Visio, next steps once the user has tried the export: use stencil masters for steps (Process, Decision, Start/End) and Visio's swimlane container so lanes behave natively; an import option that keeps Visio's positions; reading more than one page as separate processes.
-- Diff view between two versions of a file (the serialiser keeps a stable key order so git diffs are already clean).
+- A side-by-side picture of two versions (today the Versions window words the changes).
 
 ## Research notes (checked 2026-12-12)
 
@@ -99,3 +99,37 @@ Not done or not verified: narrow-screen overlay layout; the studio's linked-proc
 - bpmn-js is the alternative if ready-made swimlanes matter most; it stores BPMN XML.
 
 The original brief is in docs/brief.md.
+
+## Since the review work (2026-12-16 and 17)
+
+### Editing the diagram
+- **Lines** (`src/route.ts`): right-angle routing round blocks, with one side of a block used for in *or* out, sides picked by the cheapest path, and hops where lines cross. A selected line shows corner and stretch handles; the hand-drawn shape is kept in the link's `metadata.via` and Tidy clears it. Its end circles drag onto another block (`model.moveEnd`, which refuses loops and duplicates).
+- **Blocks and layout**: positions follow Visio's arrangement with more room; blocks are 168 x 76. Text is sized per process to fit (`src/fit.ts`) unless a size is set in Settings. Tidy neatens blocks where they are (`neaten`); "Lay the diagram out again from scratch" (Ctrl+K) is the old column layout. Box select is the dashed-square button by the zoom controls, or Shift+drag (pan with the middle button while it is on).
+- **Keys** (`src/refs.ts`): every block and line has a short unique key (`02-B14`, `02-L7`) in `metadata.ref`, shown at the top of the side panel.
+- **Groups**: Ctrl+G or "Group them", Ctrl+Shift+G to ungroup; drag a frame by its name.
+- **Legend and styles** (`src/legend.ts`, `ui/Style.tsx`): each block's shape and colour are picked visually in Details. The legend can be dragged or clicked to add blocks, and edited ("Edit legend"); changing an entry restyles the blocks that follow it (`entryFor`: tied to it, drawn alike, the only telling shape, the only colour). New processes get the built-in legend or the one saved on this computer (`settings.defaultLegend`).
+- **Lanes** are optional. "One lane per role" goes by who is Responsible (a record's `responsible` for documents) and is disabled, with a reason, when nobody is. With no links at all, each lane is filled five across.
+- Selecting a block keeps the current side-panel tab and highlights it in RACI and Records. Tabs are RACI, Records, Problems, Details, JSON (plus Comments on narrow windows).
+- Records sort, filter and group from their column headings, with removable chips. The file list has a right-click menu.
+
+### Versions and backups
+- **A Version is only what a person sets** (the user's rule): header "Set version" (it replaces Save while saving is automatic), the Versions window, or a small dismissible prompt after the last open comment is resolved, after a comment import, or after printing a copy for signature.
+- **Backups are a data-safety contingency, never shown as Versions**: one a day before the first change, the last 30, plus one before any restore. Collapsed at the bottom of More > Versions.
+- `src/versions.ts` keeps both in `.versions/<path>.log` beside the process (browser and folder storage; on GitHub the commits are the history). `src/diff.ts` words the changes; `ui/History.tsx` lists and restores. Dated copies under `history/` from an import are listed there too.
+- Checked in the browser: setting a version, the resolved-comments prompt, restoring. Not tried: the import and signature prompts.
+
+### Signing
+- The approval page's signature lines can be Accountable roles, every role, or a typed list of roles and names remembered per process on that device.
+
+### Microsoft files round trip (Visio, Excel, Word)
+- The app imports a folder of Microsoft files ("Import into a folder", with a progress bar) into a new empty folder; the originals are left alone. `scripts/ms-import.ts` does the same: `node scripts/run.mjs scripts/ms-import.ts "<ms_copy folder>" "<process folder>"`. Latest drawing and RACI workbook become the live files, older ones go under `history\<date>\`, Templates and signed revisions are records, Areas of Improvement become whole-process comments.
+- Every source file is kept in `<process folder>/originals.zip` (a zip because their paths can pass Windows' 260-character limit).
+- `node scripts/run.mjs scripts/ms-export.ts "<process folder>" "<dismount folder>" "<ms_copy folder>"` copies the originals and writes **only edits** into them (`src/codecs/msPatch.ts`). With no edits the copies are byte-for-byte (33 of 33 on the product onboarding set, run before the later layout work). The report is `<process folder>/export-report.md`.
+- Not written back to Visio (the report lists them): legend shape, colour or count changes, step type changes, added or removed notes. Added steps and links are drawn plainly. Moved blocks and reshaped lines were not checked through this export. No exported drawing has been opened in real Visio. The in-app Import of a single `.vsdx` still reads one page only, the in-app export buttons build files from scratch, and there is no "export back to Microsoft files" button (offered, not asked for).
+- Process files gained `title` and `legend`; step looks are `metadata.look`, drawing positions `metadata.box`, group frames `metadata.kind: "group"` with members naming them in `metadata.group`.
+
+### The user's data (outside this repo, not tracked by git)
+All under `Aftersales Administration\process_maps\`:
+- `product_onboarding_process_ms_copy`: the original Microsoft files: **never modify them**.
+- `product_onboarding_process` (imported) and `product_onboarding_process_ms_dismount` (exported back).
+- `product_onboarding_process_v2`: the later import. `01-product-onboarding` was rearranged by hand-placed layout on 2026-12-16 (positions and two shaped lines only); the earlier layout is in its Versions window under Automatic backups and in `product_onboarding_process_v2_backup4`.

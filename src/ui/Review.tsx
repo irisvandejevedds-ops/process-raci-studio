@@ -18,7 +18,7 @@ import { StepFacts } from './StepFacts'
 import { recordsOf, type RecordRow } from '../records'
 
 const NOOP = () => {}
-const SETTINGS = { edgeStyle: 'smoothstep', snap: false, minimap: false, nodeDetail: 'responsible' } as const
+const SETTINGS = { edgeStyle: 'smoothstep', snap: false, minimap: false, nodeDetail: 'responsible', blockText: 'auto' } as const
 const NO_ISSUES = new Map<string, string[]>()
 
 // ---- making the page ----
@@ -296,6 +296,10 @@ function ReviewShell({ bundle }: { bundle: ReviewBundle }) {
             onCreate={NOOP}
             onAddAfter={NOOP}
             onEditRequest={NOOP}
+            onLegend={NOOP}
+            onEditLegend={NOOP}
+            onReshape={NOOP}
+            onRewire={NOOP}
           />
         </div>
         <Dock title="Details" side="right" open={open.detail} onToggle={() => toggle('detail')} width={w.detail} onWidth={(n) => setW((x) => ({ ...x, detail: n }))} overlay={!wide}>
